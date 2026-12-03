@@ -156,7 +156,19 @@ export function createChatHandler(options: ChatHandlerOptions): ChatHandler {
       productId = trimmed.length > 0 ? trimmed : undefined;
     }
 
-    const request: TurnRequest = { sessionId: rawSessionId, message, productId };
+    const deviceId = body.deviceId;
+    if (deviceId !== undefined && (!productId || typeof deviceId !== "string" || !deviceId.trim()))
+      return jsonError(
+        400,
+        "CHAT_DEVICE_SCOPE_INVALID",
+        "deviceId requires a product and a nonempty device identifier",
+      );
+    const request: TurnRequest = {
+      sessionId: rawSessionId,
+      message,
+      productId,
+      deviceId: typeof deviceId === "string" ? deviceId : undefined,
+    };
 
     // 客户端断开 → 中止本回合（工具内部也能收到 signal）
     const controller = new AbortController();

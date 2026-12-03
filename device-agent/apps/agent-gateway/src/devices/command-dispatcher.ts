@@ -97,6 +97,11 @@ export class CommandDispatcher {
     errorMessage?: string;
   }): void {
     try {
+      const record = this.service.getCommand(resp.commandId);
+      if (!record || record.productId !== resp.productId || record.deviceId !== resp.deviceId) {
+        this.logger.warn("command response scope mismatch", { commandId: resp.commandId });
+        return;
+      }
       const row = this.service.completeCommand(
         resp.commandId,
         resp.ok,

@@ -38,11 +38,19 @@ export interface AgentToolDescriptor {
 const REGISTRY = new Map<string, AgentToolDescriptor>();
 
 export function registerAgentToolDescriptor(descriptor: AgentToolDescriptor): void {
-  REGISTRY.set(descriptor.name, descriptor);
+  registerAgentToolDescriptors([descriptor]);
 }
 
 export function registerAgentToolDescriptors(descriptors: AgentToolDescriptor[]): void {
-  for (const d of descriptors) registerAgentToolDescriptor(d);
+  const names = new Set(REGISTRY.keys());
+  for (const { name } of descriptors) {
+    if (names.has(name))
+      throw Object.assign(new Error(`Tool name already registered: ${name}`), {
+        code: "TOOL_NAME_CONFLICT",
+      });
+    names.add(name);
+  }
+  for (const d of descriptors) REGISTRY.set(d.name, d);
 }
 
 export function getAgentToolDescriptor(name: string): AgentToolDescriptor | undefined {
@@ -84,6 +92,28 @@ export const BUILTIN_TOOL_DESCRIPTORS: AgentToolDescriptor[] = [
     approval: "never",
     group: "device",
   },
+  ...[
+    ["query_metric_page", "Query telemetry", "Read paginated telemetry."],
+    ["query_event_page", "Query events", "Read paginated device events."],
+    [
+      "aggregate_device_history",
+      "Aggregate history",
+      "Summarize numeric telemetry over a time window.",
+    ],
+    ["update_device_state", "Update desired state", "Store desired device state."],
+    [
+      "list_product_devices",
+      "List product devices",
+      "List devices registered to the selected product.",
+    ],
+    ["log_event", "Log event", "Append a local device event."],
+  ].map(([name, title, description]) => ({
+    name,
+    title,
+    description,
+    group: "device" as const,
+    approval: "never" as const,
+  })),
   {
     name: "save_workflow",
     title: "保存工作流",

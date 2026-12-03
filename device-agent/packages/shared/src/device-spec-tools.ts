@@ -17,10 +17,10 @@ import { type TSchema, Type } from "@sinclair/typebox";
 import type { DeviceSpec, DeviceSpecParameter } from "./device-spec";
 
 /** 命令名的字面量联合：模型无法编造不存在的命令。 */
-export function commandNameSchema(commands: Record<string, unknown>): TSchema {
+export function commandNameSchema(commands: Record<string, unknown>) {
   const ids = Object.keys(commands);
   if (ids.length === 0) throw new Error("product has no commands");
-  return Type.Unsafe<string>({ type: "string", enum: ids });
+  return Type.String({ enum: ids });
 }
 
 function parameterBaseSchema(p: DeviceSpecParameter): TSchema {

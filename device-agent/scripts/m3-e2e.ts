@@ -123,6 +123,59 @@ try {
   );
 
   // 3. 命令闭环
+  const commandUrl =
+    gw.server.url + "/api/products/" + PRODUCT + "/devices/" + DEVICE + "/commands";
+  async function invokeCommand(args: Record<string, unknown>) {
+    return fetch(commandUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(args),
+    });
+  }
+  const denied = await invokeCommand({
+    deviceId: "outside",
+    id: "set_mode",
+    input: { mode: "eco" },
+  });
+  check("Scoped REST command rejects another device", denied.status === 403);
+  const invalid = await invokeCommand({ id: "set_mode", input: { unexpected: true } });
+  check("Modeled input is validated", invalid.status === 400);
+  const accepted = await invokeCommand({ id: "set_mode", input: { mode: "eco" } });
+  const receipt = (await accepted.json()) as { status?: string; requestId?: string };
+  check(
+    "Tool waits for MQTT receipt",
+    accepted.ok &&
+      receipt.status === "completed" &&
+      Boolean(
+        receipt.requestId && gw.service.getCommand(receipt.requestId)?.status === "completed",
+      ),
+  );
+  const chat = await fetch(new URL("/api/chat", gw.server.url), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      sessionId: "command-" + crypto.randomUUID(),
+      productId: PRODUCT,
+      deviceId: DEVICE,
+      message: `Set mode on ${DEVICE} to eco`,
+    }),
+  });
+  const frames = (await chat.text())
+    .split("\n")
+    .filter((line) => line.startsWith("data: "))
+    .map((line) => JSON.parse(line.slice(6)));
+  const output = frames.find(
+    (frame) => frame.kind === "tool_result" && frame.toolName === "use_command",
+  )?.toolOutput;
+  const requestId = output?.details?.requestId;
+  check(
+    "Chat model command reaches the device and returns its ledger receipt",
+    chat.ok &&
+      frames.at(-1)?.kind === "done" &&
+      !output?.isError &&
+      typeof requestId === "string" &&
+      gw.service.getCommand(requestId)?.status === "completed",
+  );
   const sent = gw.dispatcher.send({
     productId: PRODUCT,
     deviceId: DEVICE,

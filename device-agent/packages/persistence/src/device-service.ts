@@ -364,8 +364,10 @@ export class DeviceService {
     deviceId: string,
     limit = 50,
     beforeId?: number,
+    type?: "telemetry",
   ): DeviceEventRow[] {
     const conditions = [eq(deviceEvents.productId, productId), eq(deviceEvents.deviceId, deviceId)];
+    if (type) conditions.push(eq(deviceEvents.type, type));
     if (beforeId !== undefined) conditions.push(lt(deviceEvents.id, beforeId));
     return this.db
       .select()
@@ -374,6 +376,36 @@ export class DeviceService {
       .orderBy(desc(deviceEvents.id))
       .limit(limit)
       .all();
+  }
+
+  aggregateTelemetry(
+    productId: string,
+    deviceId: string,
+    metric: string,
+    startMs: number,
+    endMs: number,
+  ) {
+    if (
+      !Number.isSafeInteger(startMs) ||
+      !Number.isSafeInteger(endMs) ||
+      startMs < 0 ||
+      endMs <= startMs ||
+      endMs - startMs > 31 * 86400000
+    ) {
+      throw new DeviceServiceError("INVALID_ARGUMENT", "Select a time window of at most 31 days.");
+    }
+    return this.handle.sqlite
+      .query<
+        { count: number; average: number | null; maximum: number | null },
+        [string, string, number, number, string]
+      >(
+        `SELECT count(*) AS count, avg(sample.value) AS average, max(sample.value) AS maximum
+       FROM device_events AS event, json_each(event.detail, '$.values') AS sample
+       WHERE event.product_id=? AND event.device_id=? AND event.type='telemetry'
+         AND event.occurred_at >= ? AND event.occurred_at < ?
+         AND sample.key=? AND sample.type IN ('integer','real')`,
+      )
+      .get(productId, deviceId, startMs, endMs, metric);
   }
 
   /** 按天清理：分批删，避免一次删太多把库锁住。 */

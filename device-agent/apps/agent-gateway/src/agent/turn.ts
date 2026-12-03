@@ -30,7 +30,7 @@ import {
   type StreamFn,
 } from "@earendil-works/pi-agent-core";
 import { type AssistantMessage, contentText } from "@earendil-works/pi-ai";
-
+import type { CommandDispatcher } from "../devices/command-dispatcher";
 import type { Logger } from "../utils/logger";
 import { createAgentStreamFn, describeModel, resolveAgentModel } from "./model";
 import { SessionStore, SessionStoreError } from "./session-store";
@@ -70,6 +70,7 @@ export interface TurnRequest {
   message: string;
   /** 作用域：只读该产品的设备。不传表示"全部产品" */
   productId?: string;
+  deviceId?: string;
 }
 
 export interface TurnRunOptions {
@@ -95,6 +96,7 @@ export interface TurnServiceOptions {
   /** 运行态根目录：会话落在 `<home>/pi-sessions/<sessionId>.jsonl` */
   home: string;
   service: DeviceService;
+  dispatcher?: CommandDispatcher;
   logger: Logger;
   /** 测试注入：默认按 config.models.agent 构造 */
   streamFn?: StreamFn;
@@ -133,7 +135,9 @@ function asError(error: unknown): Error {
 export class TurnService {
   readonly sessionStore: SessionStore;
   readonly modelConfig: ModelConfig;
+  private readonly dispatcher?: CommandDispatcher;
   private readonly service: DeviceService;
+  private readonly allowedTools: readonly string[];
   private readonly logger: Logger;
   private readonly streamFn: StreamFn;
   private readonly now: () => Date;
@@ -146,6 +150,8 @@ export class TurnService {
 
   constructor(options: TurnServiceOptions) {
     this.service = options.service;
+    this.allowedTools = options.config.permissions.tools;
+    this.dispatcher = options.dispatcher;
     this.logger = options.logger;
     this.modelConfig = options.config.models.agent;
     this.sessionStore = options.sessionStore ?? new SessionStore(join(options.home, "pi-sessions"));
@@ -193,6 +199,11 @@ export class TurnService {
   }
 
   /** 优雅关闭：先中止在飞的回合，再拒绝新请求。 */
+  drain(): Promise<void> {
+    this.closed = true;
+    return Promise.all(this.tails.values()).then(() => {});
+  }
+
   dispose(): void {
     this.closed = true;
     for (const agent of this.activeAgents) agent.abort();
@@ -214,7 +225,13 @@ export class TurnService {
     };
 
     const loaded = this.sessionStore.load(request.sessionId);
-    const tools = createAgentTools({ service: this.service, logger: this.logger });
+    const tools = createAgentTools({
+      service: this.service,
+      logger: this.logger,
+      scope: request,
+      allowedTools: this.allowedTools,
+      dispatcher: this.dispatcher,
+    });
     const toolNames = toolNamesOf(tools);
     const scope = this.collectScope(request.productId);
     const systemPrompt = buildSystemPrompt({

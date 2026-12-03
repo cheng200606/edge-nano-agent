@@ -31,6 +31,7 @@ import { attachIngress } from "./devices/mqtt-ingress";
 import { MqttLink } from "./devices/mqtt-link";
 import { DeviceSimulator } from "./devices/simulator";
 import { createChatHandler } from "./http-api/chat";
+import { createResourceHandler } from "./http-api/resources";
 import { createHealthRegistry, type HealthRegistry } from "./standalone/health";
 import { createHttpServer, type HttpServerHandle } from "./standalone/http-server";
 import { configureLogging, createLogger } from "./utils/logger";
@@ -156,6 +157,7 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
     config: loaded.config,
     home,
     service,
+    dispatcher,
     logger: createLogger("Agent"),
   });
 
@@ -166,6 +168,12 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
     health,
     home,
     config: loaded.config,
+    resources: createResourceHandler({
+      service,
+      dispatcher,
+      logger: log,
+      allowedTools: loaded.config.permissions.tools,
+    }),
     chat: createChatHandler({ turn, logger: createLogger("Chat") }),
   });
   log.info("Gateway ready", {
@@ -175,6 +183,45 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
     agent: `${turn.model.provider}/${turn.model.id}`,
   });
 
+  let stopping: Promise<void> | undefined;
+  async function shutdown() {
+    const errors: unknown[] = [];
+    async function step(name: string, run: () => void | Promise<void>) {
+      log.info(name);
+      try {
+        await run();
+      } catch (error) {
+        errors.push(error);
+        log.error("shutdown step failed", {
+          step: name,
+          code: "SHUTDOWN_STEP_FAILED",
+          error: String(error),
+        });
+      }
+    }
+    await step("draining", async () => {
+      const drained = Promise.all([server.close(), turn.drain()]);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const expired = new Promise<true>((resolve) => {
+          timer = setTimeout(() => resolve(true), 5000);
+        });
+        if (await Promise.race([drained.then(() => false), expired])) {
+          turn.dispose();
+          await server.close(true);
+        }
+      } finally {
+        clearTimeout(timer);
+        turn.dispose();
+      }
+    });
+    if (simulator) await step("closing simulator", () => simulator.stop());
+    await step("closing channels", () => mqtt.close());
+    await step("stopping timers", () => clearInterval(sweep));
+    await step("closing db", () => service.dispose());
+    if (errors.length) throw new AggregateError(errors, "GATEWAY_SHUTDOWN_FAILED");
+    log.info("Gateway stopped");
+  }
   return {
     config: loaded.config,
     home,
@@ -185,15 +232,9 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
     dispatcher,
     turn,
     simulator,
-    async stop() {
-      clearInterval(sweep);
-      if (simulator) await simulator.stop();
-      // 先中止在飞的 Agent 回合，否则 server.close() 会一直等 SSE 连接
-      turn.dispose();
-      await mqtt.close();
-      await server.close();
-      service.dispose();
-      log.info("Gateway stopped");
+    stop() {
+      stopping ??= shutdown();
+      return stopping;
     },
   };
 }

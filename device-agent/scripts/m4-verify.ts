@@ -112,6 +112,25 @@ try {
 
   const livez = await fetch(`http://127.0.0.1:${PORT}/livez`);
   check("/livez 未被破坏", livez.status === 200);
+  const streaming = await fetch(new URL("/api/chat", gw.server.url), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sessionId: SESSION, message: "List devices" }),
+  });
+  const closingReader = streaming.body?.getReader();
+  if (!closingReader) throw new Error("SSE_BODY_MISSING");
+  const first = await closingReader.read();
+  const closing = gw.stop();
+  check("Concurrent stop joins the active shutdown", closing === gw.stop());
+  const closingDecoder = new TextDecoder();
+  let frames = closingDecoder.decode(first.value, { stream: true });
+  for (;;) {
+    const { done, value } = await closingReader.read();
+    if (done) break;
+    frames += closingDecoder.decode(value, { stream: true });
+  }
+  await closing;
+  check("In-flight chat receives done before shutdown", frames.includes("event: done"));
 } catch (err) {
   process.stderr.write(`FATAL ${(err as Error).message}\n`);
   failures += 1;

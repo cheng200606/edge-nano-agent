@@ -413,6 +413,26 @@ export function createMockStreamFn(options: MockStreamFnOptions = {}): StreamFn 
           return;
         }
 
+        // Deterministic device-command intent for the offline course demonstration.
+        const commandIntent = /^set mode on ([A-Za-z0-9_-]+) to ([A-Za-z0-9_-]+)$/i.exec(
+          userText.trim(),
+        );
+        if (last.role === "user" && commandIntent) {
+          toolCallSeq += 1;
+          response.writeToolCall({
+            type: "toolCall",
+            id: `mock-call-${toolCallSeq}`,
+            name: "use_command",
+            arguments: {
+              deviceId: commandIntent[1],
+              id: "set_mode",
+              input: { mode: commandIntent[2] },
+            },
+          });
+          response.finishToolUse();
+          return;
+        }
+
         if (last.role === "user" && resolved.deviceIntentPattern.test(userText)) {
           toolCallSeq += 1;
           const productId = productIdFromContext(context.messages);

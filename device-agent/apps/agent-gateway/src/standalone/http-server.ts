@@ -16,7 +16,7 @@ import type { HealthRegistry } from "./health";
 export interface HttpServerHandle {
   url: string;
   port: number;
-  close(): Promise<void>;
+  close(force?: boolean): Promise<void>;
 }
 
 /** `/api/chat` 的处理器（M4 由 http-api/chat.ts 提供；不传则该路由 404）。 */
@@ -32,6 +32,8 @@ export interface HttpServerOptions {
   hostname?: string;
   /** POST /api/chat：SSE 流式对话 */
   chat?: ChatRouteHandler;
+  resources?: (req: Request) => Promise<Response | undefined>;
+  apiToken?: string;
 }
 
 const DEFAULT_HOSTNAME = "127.0.0.1";
@@ -56,12 +58,35 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
   const version = opts.version ?? "0.5.1";
   const hostname = opts.hostname ?? process.env.HOST ?? DEFAULT_HOSTNAME;
 
+  const token = opts.apiToken ?? process.env.DEVICE_AGENT_API_TOKEN;
+  if (token !== undefined && token.length < 32)
+    throw new Error("API_TOKEN_INVALID: token must contain at least 32 characters");
+  if (!["127.0.0.1", "localhost", "::1"].includes(hostname) && !token)
+    throw new Error("API_TOKEN_REQUIRED: remote binding requires authentication");
+
   const server = Bun.serve({
     port: opts.port,
     hostname,
     async fetch(req: Request): Promise<Response> {
       const url = new URL(req.url);
 
+      if (
+        url.pathname.startsWith("/api/") &&
+        (token || req.headers.has("authorization")) &&
+        (!token || req.headers.get("authorization") !== "Bearer " + token)
+      )
+        return Response.json(
+          { code: "UNAUTHORIZED", message: "Valid API credentials required." },
+          { status: 401 },
+        );
+      if (
+        ["/livez", "/readyz", "/health", "/api/version"].includes(url.pathname) &&
+        req.method !== "GET"
+      )
+        return Response.json(
+          { code: "METHOD_NOT_ALLOWED" },
+          { status: 405, headers: { allow: "GET" } },
+        );
       // liveness：只证明进程还在，不碰任何外部依赖
       if (url.pathname === "/livez") {
         return Response.json({ status: "ok", uptimeMs: Date.now() - startedAt, version });
@@ -99,6 +124,8 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
         return opts.chat(req);
       }
 
+      const response = await opts.resources?.(req);
+      if (response) return response;
       return errorBody("NOT_FOUND", `no route for ${req.method} ${url.pathname}`);
     },
     error(err: Error): Response {
@@ -109,8 +136,8 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
   return {
     url: `http://${hostname}:${server.port}`,
     port: server.port,
-    async close() {
-      await server.stop();
+    async close(force = false) {
+      await server.stop(force);
     },
   };
 }

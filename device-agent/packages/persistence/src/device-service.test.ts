@@ -310,3 +310,33 @@ describe("命令幂等键（回归：曾被 sentAt 毫秒唯一键静默吞掉�
     expect(a.id).not.toBe(b.id);
   });
 });
+
+test("Telemetry paging and numeric aggregation isolate product, time and event type", () => {
+  const add = (productId: string, type: string, occurredAt: number, temp: number | string) =>
+    svc.logEvent({ productId, deviceId: "probe", type, occurredAt, detail: { values: { temp } } });
+  const first = add("history-a", "telemetry", 100, 10);
+  const second = add("history-a", "telemetry", 101, 20);
+  add("history-a", "status", 101, 1000);
+  add("history-b", "telemetry", 101, 1000);
+  add("history-a", "telemetry", 102, "bad");
+  const end = add("history-a", "telemetry", 103, 1000);
+  expect(svc.aggregateTelemetry("history-a", "probe", "temp", 100, 103)).toEqual({
+    count: 2,
+    average: 15,
+    maximum: 20,
+  });
+  expect(svc.aggregateTelemetry("history-a", "probe", "missing", 100, 103)).toEqual({
+    count: 0,
+    average: null,
+    maximum: null,
+  });
+  expect(svc.listDeviceEventsInProduct("history-a", "probe", 2, end, "telemetry").at(-1)?.id).toBe(
+    second,
+  );
+  expect(svc.listDeviceEventsInProduct("history-a", "probe", 1, second, "telemetry")[0]?.id).toBe(
+    first,
+  );
+  expect(() => svc.aggregateTelemetry("history-a", "probe", "temp", 100, 99)).toThrow(
+    "time window",
+  );
+});

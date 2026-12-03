@@ -20,13 +20,13 @@ import { ensureSchema } from "@device-agent/persistence/db/schema-lifecycle";
 import { DeviceService } from "@device-agent/persistence/device-service";
 import { loadDefaultDeviceAgentConfig } from "@device-agent/shared/device-agent-config";
 import { SESSION_ID_ERRORS } from "@device-agent/shared/session-contract";
-
+import { createResourceHandler } from "../http-api/resources";
 import { configureLogging, createLogger } from "../utils/logger";
 import { createAgentStreamFn, resolveAgentModel } from "./model";
 import { createMockStreamFn, MOCK_TOOL_NAME } from "./model-mock";
 import { SessionStore } from "./session-store";
 import { buildSystemPrompt, formatCurrentDateTime } from "./system-prompt";
-import { LIST_DEVICES_TOOL } from "./tools";
+import { createAgentTools, LIST_DEVICES_TOOL } from "./tools";
 import { TURN_ERRORS, TurnError, type TurnErrorCode, TurnService } from "./turn";
 
 const migrationsFolder = join(import.meta.dir, "..", "..", "..", "..", "drizzle");
@@ -336,4 +336,27 @@ describe("提示词与模型装配", () => {
     expect(() => isolated.pathFor("../escape")).toThrow();
     expect(isolated.list()).not.toContain("../escape");
   });
+});
+
+test("Gateway permissions restrict model tools, catalog, and direct execution", async () => {
+  const deps = { service, logger: createLogger("PolicyTest"), allowedTools: ["inspect_device"] };
+  const scope = { productId: "p1", deviceId: "dev-1" };
+  const tools = createAgentTools({ ...deps, scope });
+  expect(tools.map((t) => t.name)).toEqual(["inspect_device"]);
+  const handler = createResourceHandler(deps);
+  const base = "http://localhost/api/tools";
+  const catalog = await handler(new Request(base + "?productId=p1"));
+  expect((await catalog.json()).tools.map((t: { name: string }) => t.name)).toEqual([
+    "inspect_device",
+  ]);
+  const denied = await handler(
+    new Request(base + "/update_device_state?productId=p1", {
+      method: "POST",
+      body: JSON.stringify({ deviceId: "dev-1", state: { power: true } }),
+    }),
+  );
+  expect(denied.status).toBe(403);
+  expect((await denied.json()).code).toBe("TOOL_FORBIDDEN");
+  deps.allowedTools.splice(0, 1, "list_devices");
+  await expect(tools[0].execute("c", { deviceId: "dev-1" })).rejects.toThrow("gateway permissions");
 });

@@ -20,7 +20,7 @@ param(
   [ValidateSet('start', 'stop', 'status', 'restart')]
   [string]$Action = 'status',
 
-  [string]$MosquittoDir = 'D:\dsh\bianyuan\mosquitto',
+  [string]$MosquittoDir = $(if ($env:MOSQUITTO_DIR) { $env:MOSQUITTO_DIR } else { 'D:\dsh\bianyuan\mosquitto' }),
   [int]$Port = 1884
 )
 

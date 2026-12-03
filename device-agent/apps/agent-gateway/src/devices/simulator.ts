@@ -47,7 +47,15 @@ export class DeviceSimulator {
     const { productId, deviceId, service, logger } = this.cfg;
 
     // 产品与设备由模拟器显式创建（真实场景由 API 创建）
-    service.upsertProduct({ id: productId, name: `${productId} 产品` });
+    if (!service.getProduct(productId))
+      service.upsertProduct({
+        id: productId,
+        name: productId,
+        deviceSpec: {
+          name: productId,
+          commands: { set_mode: { parameters: { mode: { type: "string", required: true } } } },
+        },
+      });
     service.registerDevice(deviceId, productId, { firmware: "sim-1.0" });
 
     this.link.connect();

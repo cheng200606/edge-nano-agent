@@ -16,8 +16,10 @@ import type { DeviceService } from "@device-agent/persistence/device-service";
 import { getAgentToolDescriptor } from "@device-agent/shared/agent-tool-descriptor";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Type } from "@sinclair/typebox";
-
+import type { CommandDispatcher } from "../devices/command-dispatcher";
+import { scopedDeviceTools } from "../tools/device-tools";
 import type { Logger } from "../utils/logger";
+import { gatewayAllows, guardTool, type ToolScope, toolAllowed } from "./capability-policy";
 
 /** 工具名常量：mock 模型、系统提示词、测试断言都引用这里，避免三处写死字符串。 */
 export const LIST_DEVICES_TOOL = "list_devices";
@@ -47,7 +49,10 @@ const ListDevicesParameters = Type.Object(
 );
 
 export interface AgentToolsDeps {
+  allowedTools?: readonly string[];
   service: DeviceService;
+  scope?: ToolScope;
+  dispatcher?: CommandDispatcher;
   logger: Logger;
 }
 
@@ -71,7 +76,8 @@ export function createAgentTools(deps: AgentToolsDeps): AgentTool[] {
       // 中止必须传到工具内部：否则用户点了停止，查询还在往下走（指南 5.5.3）
       if (signal?.aborted) throw new Error("Operation aborted");
 
-      const productId = params.productId?.trim();
+      guardTool(deps.service, deps.scope ?? {}, LIST_DEVICES_TOOL, params, deps.allowedTools);
+      const productId = deps.scope?.productId ?? params.productId?.trim();
       const productIds: string[] = [];
 
       if (productId) {
@@ -81,12 +87,14 @@ export function createAgentTools(deps: AgentToolsDeps): AgentTool[] {
         }
         productIds.push(productId);
       } else {
-        for (const product of deps.service.listProducts()) productIds.push(product.id);
+        for (const product of deps.service.listProducts())
+          if (toolAllowed(deps.service, product.id, LIST_DEVICES_TOOL)) productIds.push(product.id);
       }
 
       const devices: ListDevicesDetails["devices"] = [];
       for (const id of productIds) {
         for (const row of deps.service.listDevices(id)) {
+          if (deps.scope?.deviceId && row.id !== deps.scope.deviceId) continue;
           devices.push({
             deviceId: row.id,
             productId: row.productId,
@@ -111,7 +119,13 @@ export function createAgentTools(deps: AgentToolsDeps): AgentTool[] {
     },
   };
 
-  return [listDevices];
+  if (deps.scope?.productId && !deps.service.getProduct(deps.scope.productId))
+    return gatewayAllows(deps.allowedTools, LIST_DEVICES_TOOL) ? [listDevices] : [];
+  return [listDevices, ...scopedDeviceTools(deps)].filter(
+    (tool) =>
+      gatewayAllows(deps.allowedTools, tool.name) &&
+      (!deps.scope?.productId || toolAllowed(deps.service, deps.scope.productId, tool.name)),
+  );
 }
 
 /** 当前工具名列表（系统提示词与工具签名都用它，顺序稳定）。 */
