@@ -3,6 +3,10 @@ import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { verifySdkAgainstPackage } from "../apps/agent-gateway/src/sdk-toolkit/verify";
+
+const verifySdk = process.argv.includes("--sdk");
+const token = verifySdk ? crypto.randomUUID() : undefined;
 const root = mkdtempSync(join(tmpdir(), "device-agent-package-"));
 const delivery = join(root, "delivery");
 const home = join(root, "runtime");
@@ -11,12 +15,20 @@ try {
   const exe = process.platform === "win32" ? "device-agent.exe" : "device-agent";
   const child = Bun.spawn([join(delivery, exe)], {
     cwd: root,
-    env: { ...process.env, HOST: "127.0.0.1", PORT: "0", DEVICE_AGENT_HOME: home },
+    env: {
+      ...process.env,
+      HOST: "127.0.0.1",
+      PORT: "0",
+      DEVICE_AGENT_HOME: home,
+      DEVICE_AGENT_HTTP_TLS: "false",
+      DEVICE_AGENT_API_TOKEN: token,
+    },
     stdout: "ignore",
     stderr: "pipe",
   });
   try {
     let output = "";
+    let verified = false;
     const deadline = AbortSignal.timeout(15000);
     const stop = () => child.kill();
     deadline.addEventListener("abort", stop, { once: true });
@@ -38,9 +50,12 @@ try {
           db.close();
         }
         process.stdout.write("PASS packaged gateway startup, migrations and liveness\n");
+        verified = true;
+        deadline.removeEventListener("abort", stop);
+        if (token) await verifySdkAgainstPackage(url, token, root);
         break;
       }
-      if (!output.includes('"msg":"Gateway ready"')) throw Error("PACKAGE_STARTUP");
+      if (!verified) throw Error("PACKAGE_STARTUP");
     } finally {
       deadline.removeEventListener("abort", stop);
     }

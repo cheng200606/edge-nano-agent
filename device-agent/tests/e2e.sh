@@ -8,8 +8,9 @@ bun run lint
 bun test
 bun run db:check
 bun run verify:m4
+bun run verify:transport
 bun run e2e:m3
 bun run build
-bun scripts/verify-package.ts
+bun run verify:sdk
 echo 'PASS cold startup, product/device, chat, tool call, packaging and scope denial'
 echo 'DESIGN ONLY workflow and timer execution (course sprint scope)'

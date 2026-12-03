@@ -12,6 +12,7 @@
 import type { DeviceAgentConfig } from "@device-agent/shared/device-agent-config";
 
 import type { HealthRegistry } from "./health";
+import { type HttpSecurity, resolveHttpSecurity } from "./http-security";
 
 export interface HttpServerHandle {
   url: string;
@@ -34,9 +35,8 @@ export interface HttpServerOptions {
   chat?: ChatRouteHandler;
   resources?: (req: Request) => Promise<Response | undefined>;
   apiToken?: string;
+  security?: HttpSecurity;
 }
-
-const DEFAULT_HOSTNAME = "127.0.0.1";
 
 function errorBody(code: string, message: string, extra?: Record<string, unknown>): Response {
   return Response.json({ code, message, ...extra }, { status: httpStatusFor(code) });
@@ -56,85 +56,93 @@ function httpStatusFor(code: string): number {
 export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
   const startedAt = Date.now();
   const version = opts.version ?? "0.5.1";
-  const hostname = opts.hostname ?? process.env.HOST ?? DEFAULT_HOSTNAME;
+  const { hostname, token, tls } = opts.security ?? resolveHttpSecurity(opts);
+  const route = async (req: Request): Promise<Response> => {
+    const url = new URL(req.url);
 
-  const token = opts.apiToken ?? process.env.DEVICE_AGENT_API_TOKEN;
-  if (token !== undefined && token.length < 32)
-    throw new Error("API_TOKEN_INVALID: token must contain at least 32 characters");
-  if (!["127.0.0.1", "localhost", "::1"].includes(hostname) && !token)
-    throw new Error("API_TOKEN_REQUIRED: remote binding requires authentication");
+    if (
+      url.pathname.startsWith("/api/") &&
+      (token || req.headers.has("authorization")) &&
+      (!token || req.headers.get("authorization") !== "Bearer " + token)
+    )
+      return Response.json(
+        { code: "UNAUTHORIZED", message: "Valid API credentials required." },
+        { status: 401 },
+      );
+    if (
+      ["/livez", "/readyz", "/health", "/api/version"].includes(url.pathname) &&
+      req.method !== "GET"
+    )
+      return Response.json(
+        { code: "METHOD_NOT_ALLOWED" },
+        { status: 405, headers: { allow: "GET" } },
+      );
+    // liveness：只证明进程还在，不碰任何外部依赖
+    if (url.pathname === "/livez") {
+      return Response.json({ status: "ok", uptimeMs: Date.now() - startedAt, version });
+    }
+
+    // readiness：依赖未就绪返回 503
+    if (url.pathname === "/readyz") {
+      const r = opts.health.readiness();
+      return Response.json({ ready: r.ready, checks: r.checks }, { status: r.ready ? 200 : 503 });
+    }
+
+    // 兼容指南 README §8 的验收命令
+    if (url.pathname === "/health") {
+      const snap = opts.health.snapshot();
+      return Response.json({
+        status: snap.status,
+        checks: snap.checks,
+        uptimeMs: Date.now() - startedAt,
+        version,
+      });
+    }
+
+    if (url.pathname === "/api/version") {
+      return Response.json({
+        name: "device-agent",
+        version,
+        home: opts.home,
+        cloud: opts.config.cloud.worker,
+        iotPlatform: opts.config.iotPlatform.providerId,
+      });
+    }
+
+    // Agent 单轮：SSE。路由存在性判断放这里，方法/入参校验由 handler 自己给 code
+    if (url.pathname === "/api/chat" && opts.chat) {
+      return opts.chat(req);
+    }
+
+    const response = await opts.resources?.(req);
+    if (response) return response;
+    return errorBody("NOT_FOUND", `no route for ${req.method} ${url.pathname}`);
+  };
 
   const server = Bun.serve({
     port: opts.port,
     hostname,
+    tls,
     async fetch(req: Request): Promise<Response> {
-      const url = new URL(req.url);
-
-      if (
-        url.pathname.startsWith("/api/") &&
-        (token || req.headers.has("authorization")) &&
-        (!token || req.headers.get("authorization") !== "Bearer " + token)
-      )
-        return Response.json(
-          { code: "UNAUTHORIZED", message: "Valid API credentials required." },
-          { status: 401 },
-        );
-      if (
-        ["/livez", "/readyz", "/health", "/api/version"].includes(url.pathname) &&
-        req.method !== "GET"
-      )
-        return Response.json(
-          { code: "METHOD_NOT_ALLOWED" },
-          { status: 405, headers: { allow: "GET" } },
-        );
-      // liveness：只证明进程还在，不碰任何外部依赖
-      if (url.pathname === "/livez") {
-        return Response.json({ status: "ok", uptimeMs: Date.now() - startedAt, version });
+      const requestId = crypto.randomUUID();
+      let response: Response;
+      try {
+        response = await route(req);
+      } catch {
+        response = errorBody("INTERNAL_ERROR", "Request could not be completed.");
       }
-
-      // readiness：依赖未就绪返回 503
-      if (url.pathname === "/readyz") {
-        const r = opts.health.readiness();
-        return Response.json({ ready: r.ready, checks: r.checks }, { status: r.ready ? 200 : 503 });
-      }
-
-      // 兼容指南 README §8 的验收命令
-      if (url.pathname === "/health") {
-        const snap = opts.health.snapshot();
-        return Response.json({
-          status: snap.status,
-          checks: snap.checks,
-          uptimeMs: Date.now() - startedAt,
-          version,
-        });
-      }
-
-      if (url.pathname === "/api/version") {
-        return Response.json({
-          name: "device-agent",
-          version,
-          home: opts.home,
-          cloud: opts.config.cloud.worker,
-          iotPlatform: opts.config.iotPlatform.providerId,
-        });
-      }
-
-      // Agent 单轮：SSE。路由存在性判断放这里，方法/入参校验由 handler 自己给 code
-      if (url.pathname === "/api/chat" && opts.chat) {
-        return opts.chat(req);
-      }
-
-      const response = await opts.resources?.(req);
-      if (response) return response;
-      return errorBody("NOT_FOUND", `no route for ${req.method} ${url.pathname}`);
-    },
-    error(err: Error): Response {
-      return errorBody("INTERNAL_ERROR", err.message);
+      const headers = new Headers(response.headers);
+      headers.set("x-request-id", requestId);
+      return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      });
     },
   });
 
   return {
-    url: `http://${hostname}:${server.port}`,
+    url: `${tls ? "https" : "http"}://${hostname.includes(":") ? `[${hostname}]` : hostname}:${server.port}`,
     port: server.port,
     async close(force = false) {
       await server.stop(force);

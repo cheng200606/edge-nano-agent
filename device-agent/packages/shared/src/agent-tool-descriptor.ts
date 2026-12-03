@@ -32,6 +32,7 @@ export interface AgentToolDescriptor {
   description: string;
   /** 写文件/执行命令类工具需要审批 */
   approval?: ToolApproval;
+  execution?: "read" | "effect";
   group: ToolGroup;
 }
 
@@ -80,6 +81,7 @@ export const BUILTIN_TOOL_DESCRIPTORS: AgentToolDescriptor[] = [
   },
   {
     name: "use_command",
+    execution: "effect",
     title: "执行设备命令",
     description: "向指定设备下发一条命令并等待响应，结果写入命令台账。",
     approval: "never",
@@ -113,6 +115,10 @@ export const BUILTIN_TOOL_DESCRIPTORS: AgentToolDescriptor[] = [
     description,
     group: "device" as const,
     approval: "never" as const,
+    execution:
+      name === "update_device_state" || name === "log_event"
+        ? ("effect" as const)
+        : ("read" as const),
   })),
   {
     name: "save_workflow",

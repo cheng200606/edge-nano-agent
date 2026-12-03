@@ -5,7 +5,7 @@
 > 本目录是独立 **Bun workspace**。
 > 验收口径：**M0–M8 按 L2 行为一致**（同样的输入产生同样的可观察行为，允许实现差异），
 > L3 逐字一致只对 `use_command` / `workflow-runner` / `timer-runner` 三个文件做走查。
-> 契约（接口路径、工具名、配置项、表结构）必须与 `device-agent 0.5.1` 保持一致（L1）。
+> 契约（接口路径、工具名、配置项、表结构）以原版 0.5.1 为目标；现有实测范围与裁剪项见[答辩与验收](docs/答辩与验收.md)及[课程覆盖矩阵](docs/课程覆盖矩阵.md)。
 
 ---
 
@@ -38,7 +38,7 @@ bun run demo
 
 # 方式 B：分步
 bun run mqtt:start        # 起真实 mosquitto（1884）
-bun run start             # 起网关（127.0.0.1:3000，含设备模拟器）
+bun run start             # 起网关（127.0.0.1:3000；需演示设备时用 bun run demo）
 ```
 
 另开终端：
@@ -67,14 +67,14 @@ curl -N -X POST localhost:3000/api/chat \
 | `bun run demo` | 一条命令拉起 broker + 网关 + 模拟器，打印 curl，Ctrl+C 按序关闭 |
 | `bun run start` / `dev` | 启动 / 热重载 |
 | `bun run typecheck` / `lint` / `format` | 质量门 |
-| `bun test` | 全量测试（当前 **123 pass**） |
+| `bun test` | 全量单元回归 |
 | `bun run db:check` | 起临时库跑迁移，核对表数 / WAL / FK（不依赖 spawn） |
 | `bun run db:migrate` | 对**真实运行库**执行迁移（`<home>/device_agent.sqlite`），用于手动修复 / 升级既有环境 |
 | `bun run db:generate` | 改 schema 后生成增量迁移 |
 | `bun run config:schema` | 从 zod schema 生成 `config/config.schema.json`（随包分发的配置 JSON Schema） |
 | `bun run build` | 编译单文件可执行：`dist/device-agent.exe`（含 drizzle 副本） |
-| `bun run e2e:m3` | 真实 broker 上的设备闭环验收（10 项断言；broker 没起会自启） |
-| `bun run verify:m4` | SSE 端到端验收（15 项断言，不依赖 broker） |
+| `bun run e2e:m3` | 真实 broker 上的设备、工具和回执闭环（broker 没起会自启） |
+| `bun run verify:m4` | SSE、会话与优雅关闭验收（不依赖 broker） |
 | `bun run mqtt:start` / `stop` / `status` | 项目托管 mosquitto |
 
 ---
@@ -167,7 +167,7 @@ curl -N -X POST localhost:3000/api/chat \
 `publish` 失败时台账保持 `pending`，由 timeout 收敛。
 
 验收：`bun run e2e:m3` —— 连 broker / readyz / 遥测落库 / 影子 online / 命令发布 / 台账 pending /
-回执后 completed / 事件留痕 / 收发计数，共 10 项。
+回执后 completed / 事件留痕 / 收发计数，并覆盖工具作用域和 REST 台账。
 
 ---
 
@@ -223,7 +223,7 @@ mock 从 system prompt 读产品作用域 → 发起 `list_devices` → 工具�
 - 客户端断开 → `req.signal` → `agent.abort()` → 透传到工具
 - 错误体全部英文 `code` + 英文 message；`GET /api/chat` 返回 405 + `Allow`
 
-验收：`bun run verify:m4` —— 15 项断言（帧序 / 会话落盘 / 非法 sessionId 400 / 405 / `/livez` 未破坏）。
+验收：`bun run verify:m4` —— 帧序、会话落盘、错误响应、探针与在途 SSE 优雅关闭。
 
 ---
 
@@ -310,19 +310,17 @@ device-agent/
 | M2 持久化（24 表） | LU-03 | ✅ |
 | M3 设备闭环 | LU-04 | ✅ |
 | M4 Agent 单轮 | LU-05 | ✅ |
-| M5 工具系统 | LU-06 | ⏳ 下一步 |
-| M6 通道与 API | LU-07 | ⏳ |
-| M7 工作流 | LU-09 | ⏳ 降级为设计文档 |
-| M8 定时 + 技能 | LU-10 | ⏳ 降级为设计文档 |
-| M9 控制台 + 发布 | LU-12 / LU-13 | 🔶 部分（`bun run build` 已可用：111 MB 单文件 + drizzle 副本，实测 `/readyz` 双依赖就绪） |
+| M5 工具系统 | LU-06 | 已验模型命令、权限、遥测与四语言 SDK；通用全工具门槛未完成 |
+| M6 通道与 API | LU-07 | 已验 HTTP/SSE、TLS 与关闭；其它通道不在本轮运行范围 |
+| M7 工作流 | LU-09 | 降级为设计走查 |
+| M8 定时 + 技能 | LU-10 | 降级为设计走查 |
+| M9 控制台 + 发布 | LU-12 / LU-13 | Windows 可执行包与迁移已验；Web 控制台、计量与正式分发未实现 |
 
-质量门当前：`bun test` **123 pass / 0 fail**、`tsc` 0 error、`biome` 0 error。
+## 10. 课程验收
 
----
+- `bun run verify:transport`：HTTP/TLS、防止误降级、请求 ID 与超时强制关闭。
+- `bun run build && bun run verify:package`：独立目录运行可执行文件和迁移。
+- `bun run verify:sdk`：用上一步打出的网关下载并实际运行四种客户端。
+- `bash tests/e2e.sh`：六个运行场景与两项设计走查的统一入口。工具链和实测边界见[答辩与验收](docs/答辩与验收.md)。
 
-## 10. 下一步（M5 / LU-06 工具系统）
-
-1. `use_command` 全链路：工具 → `CommandDispatcher.send` → 台账 → 等回执 → 结果回灌给模型
-2. 工具集补齐（`inspect_device` / `list_devices` / `save_workflow` / `set_timer` …）
-3. `capability-policy`：按作用域裁剪可见工具，越权返回 403
-4. 工具数量**动态**（无设备基线 → 带 DeviceSpec 增加 → 叠加扩展），**禁止写死数量断言**
+外部监听要求 API token 与 TLS；配置方式见答辩文档。SDK 包不含令牌，客户端运行时读取环境变量。

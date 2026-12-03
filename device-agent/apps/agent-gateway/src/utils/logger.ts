@@ -26,8 +26,6 @@ interface LoggingState {
   console: boolean;
   file: boolean;
   dir: string;
-  ready: boolean;
-  pending: string[];
 }
 
 const state: LoggingState = {
@@ -35,9 +33,16 @@ const state: LoggingState = {
   console: true,
   file: true,
   dir: "",
-  ready: false,
-  pending: [],
 };
+
+const MAX_PENDING_LOGS = 1024;
+interface FileSink {
+  dir: string;
+  pending: number;
+  ready: boolean;
+  tail: Promise<void>;
+}
+let sink: FileSink | undefined;
 
 export function configureLogging(opts: {
   level?: LogLevel;
@@ -50,8 +55,7 @@ export function configureLogging(opts: {
   if (typeof opts.file === "boolean") state.file = opts.file;
   if (opts.dir) {
     state.dir = opts.dir;
-    state.ready = false;
-    state.pending = [];
+    sink = { dir: opts.dir, pending: 0, ready: false, tail: Promise.resolve() };
   }
 }
 
@@ -64,14 +68,6 @@ function todayStamp(d = new Date()): string {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
-}
-
-function truncateLine(line: string): string {
-  const buf = Buffer.from(line, "utf8");
-  if (buf.byteLength <= MAX_LOG_LINE_BYTES) return line;
-  // 留出省略号与 JSON 收尾的空间
-  const clipped = buf.subarray(0, MAX_LOG_LINE_BYTES - 32).toString("utf8");
-  return `${clipped}…[truncated]`;
 }
 
 function safeSerialize(value: unknown, depth = 0): unknown {
@@ -94,54 +90,53 @@ function writeConsole(line: string): void {
   process.stderr.write(`${line}\n`);
 }
 
-async function flush(line: string): Promise<void> {
-  if (!state.file || !state.dir) return;
-  try {
-    if (!state.ready) {
-      await mkdir(join(state.dir, "logs"), { recursive: true });
-      state.ready = true;
-      const queued = state.pending.splice(0);
-      for (const q of queued) await persist(q);
+function enqueueFile(target: FileSink, line: string): void {
+  // A slow disk must not suspend the gateway or grow an unbounded memory queue.
+  if (target.pending >= MAX_PENDING_LOGS) return;
+  target.pending++;
+  const file = join(target.dir, "logs", `${todayStamp()}.log`);
+  target.tail = target.tail.then(async () => {
+    try {
+      if (!target.ready) {
+        await mkdir(join(target.dir, "logs"), { recursive: true });
+        target.ready = true;
+      }
+      await appendFile(file, `${line}\n`, "utf8");
+    } catch {
+      target.ready = false;
+    } finally {
+      target.pending--;
     }
-    await persist(line);
-  } catch {
-    // 日志失败不影响主流程
-  }
+  });
 }
 
-async function persist(line: string): Promise<void> {
-  const file = join(state.dir, "logs", `${todayStamp()}.log`);
-  await appendFile(file, `${line}\n`, "utf8");
+/** Wait for queued disk writes without adding work to the request path. */
+export function flushLogging(): Promise<void> {
+  return sink?.tail ?? Promise.resolve();
 }
 
 function emit(level: LogLevel, scope: string, msg: string, extra?: Record<string, unknown>): void {
   if (LEVEL_ORDER[level] < LEVEL_ORDER[state.level]) return;
-
-  const record: Record<string, unknown> = {
-    ts: new Date().toISOString(),
-    level,
-    scope,
-    msg,
-    ...(extra ? (safeSerialize(extra) as Record<string, unknown>) : {}),
-  };
-
+  const base = { ts: new Date().toISOString(), level, scope, msg };
   let line: string;
   try {
-    line = truncateLine(JSON.stringify(record));
+    const fields = extra ? safeSerialize(extra) : undefined;
+    line = JSON.stringify({ ...(fields as Record<string, unknown>), ...base });
   } catch {
-    line = JSON.stringify({ ts: record.ts, level, scope, msg: "[unserializable payload]" });
+    line = JSON.stringify({ ...base, fieldsUnavailable: true });
   }
-
+  if (Buffer.byteLength(line, "utf8") + 1 > MAX_LOG_LINE_BYTES) {
+    // Cut fields before serializing, not the encoded JSON. Even if every
+    // retained code unit needs a six-byte escape, the complete line fits.
+    line = JSON.stringify({
+      ...base,
+      scope: scope.slice(0, 128),
+      msg: msg.slice(0, 1024),
+      truncated: true,
+    });
+  }
   if (state.console) writeConsole(line);
-  if (state.file && state.dir) {
-    if (!state.ready) {
-      // 首次写入：先入队，避免在 mkdir 完成前丢日志
-      state.pending.push(line);
-      void flush(state.pending[0]);
-      return;
-    }
-    void flush(line);
-  }
+  if (state.file && sink) enqueueFile(sink, line);
 }
 
 export interface Logger {

@@ -19,7 +19,13 @@ import { Type } from "@sinclair/typebox";
 import type { CommandDispatcher } from "../devices/command-dispatcher";
 import { scopedDeviceTools } from "../tools/device-tools";
 import type { Logger } from "../utils/logger";
-import { gatewayAllows, guardTool, type ToolScope, toolAllowed } from "./capability-policy";
+import {
+  gatewayAllows,
+  guardTool,
+  ToolError,
+  type ToolScope,
+  toolAllowed,
+} from "./capability-policy";
 
 /** 工具名常量：mock 模型、系统提示词、测试断言都引用这里，避免三处写死字符串。 */
 export const LIST_DEVICES_TOOL = "list_devices";
@@ -73,17 +79,15 @@ export function createAgentTools(deps: AgentToolsDeps): AgentTool[] {
       'Returns JSON: {"productIds":string[],"count":number,"devices":[{"deviceId","productId","name","status","lastSeenAt"}]}.',
     parameters: ListDevicesParameters,
     execute: async (_toolCallId, params, signal) => {
-      // 中止必须传到工具内部：否则用户点了停止，查询还在往下走（指南 5.5.3）
-      if (signal?.aborted) throw new Error("Operation aborted");
-
       guardTool(deps.service, deps.scope ?? {}, LIST_DEVICES_TOOL, params, deps.allowedTools);
+      if (signal?.aborted)
+        throw new ToolError("TOOL_ABORTED", "Tool invocation was cancelled.", 409);
       const productId = deps.scope?.productId ?? params.productId?.trim();
       const productIds: string[] = [];
 
       if (productId) {
         if (!deps.service.getProduct(productId)) {
-          // throw 出去会被 agent loop 转成 isError 的工具结果，模型下一轮能自行纠正
-          throw new Error(`product not found: ${productId}`);
+          throw new ToolError("PRODUCT_NOT_FOUND", "Product does not exist.", 404);
         }
         productIds.push(productId);
       } else {

@@ -8,7 +8,7 @@
  * M4：+ Agent 单轮（pi-agent-core 循环 + mock 模型 + 会话 jsonl）与 POST /api/chat（SSE）
  *
  * 降级原则：MQTT 连不上**不阻塞启动**，只是 /readyz 报 mqtt.ready=false。
- * 关闭顺序：定时器 → 模拟器 → Agent 回合（中止在飞请求）→ MQTT → HTTP → DB。
+ * 关闭顺序：停接收并排空 HTTP/Agent → 模拟器 → MQTT → 定时器 → DB。
  */
 import { join } from "node:path";
 import { type DatabaseHandle, openDatabase } from "@device-agent/persistence/db/client";
@@ -25,7 +25,7 @@ import {
 import { resolveRuntimeBaseDir } from "@device-agent/shared/runtime-paths";
 import { resolveDeviceAgentHome } from "@device-agent/shared/workspace-env";
 
-import { TurnService } from "./agent/turn";
+import { TurnService, type TurnServiceOptions } from "./agent/turn";
 import { CommandDispatcher } from "./devices/command-dispatcher";
 import { attachIngress } from "./devices/mqtt-ingress";
 import { MqttLink } from "./devices/mqtt-link";
@@ -33,6 +33,7 @@ import { DeviceSimulator } from "./devices/simulator";
 import { createChatHandler } from "./http-api/chat";
 import { createResourceHandler } from "./http-api/resources";
 import { createHealthRegistry, type HealthRegistry } from "./standalone/health";
+import { resolveHttpSecurity } from "./standalone/http-security";
 import { createHttpServer, type HttpServerHandle } from "./standalone/http-server";
 import { configureLogging, createLogger } from "./utils/logger";
 
@@ -54,7 +55,10 @@ export interface GatewayHandle {
 
 export interface GatewayOptions {
   sourceDir?: string;
+  home?: string;
   port?: number;
+  drainTimeoutMs?: number;
+  streamFn?: TurnServiceOptions["streamFn"];
   /** 测试用：覆盖数据库路径 */
   databasePath?: string;
   /** 测试用：强制关闭 MQTT */
@@ -64,9 +68,10 @@ export interface GatewayOptions {
 }
 
 export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHandle> {
+  const security = resolveHttpSecurity();
   const sourceDir = opts.sourceDir ?? import.meta.dirname;
   const baseDir = resolveRuntimeBaseDir(sourceDir);
-  const home = resolveDeviceAgentHome(sourceDir);
+  const home = opts.home ?? resolveDeviceAgentHome(sourceDir);
   const bootstrapLog = createLogger("Bootstrap");
 
   bootstrapLog.info("Loading configuration", { home });
@@ -159,23 +164,37 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
     service,
     dispatcher,
     logger: createLogger("Agent"),
+    streamFn: opts.streamFn,
   });
 
   // ---------------- HTTP ----------------
   const port = opts.port ?? Number(process.env.PORT ?? 3000);
-  const server = createHttpServer({
-    port,
-    health,
-    home,
-    config: loaded.config,
-    resources: createResourceHandler({
-      service,
-      dispatcher,
-      logger: log,
-      allowedTools: loaded.config.permissions.tools,
-    }),
-    chat: createChatHandler({ turn, logger: createLogger("Chat") }),
-  });
+  let server: HttpServerHandle;
+  try {
+    server = createHttpServer({
+      port,
+      security,
+      health,
+      home,
+      config: loaded.config,
+      resources: createResourceHandler({
+        service,
+        dispatcher,
+        logger: log,
+        allowedTools: loaded.config.permissions.tools,
+      }),
+      chat: createChatHandler({ turn, logger: createLogger("Chat") }),
+    });
+  } catch (error) {
+    turn.dispose();
+    clearInterval(sweep);
+    await Promise.allSettled([
+      Promise.resolve().then(() => simulator?.stop()),
+      Promise.resolve().then(() => mqtt.close()),
+    ]);
+    service.dispose();
+    throw error;
+  }
   log.info("Gateway ready", {
     url: server.url,
     mqtt: mqtt.isReady() ? "connected" : "connecting",
@@ -204,7 +223,7 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const expired = new Promise<true>((resolve) => {
-          timer = setTimeout(() => resolve(true), 5000);
+          timer = setTimeout(() => resolve(true), opts.drainTimeoutMs ?? 5000);
         });
         if (await Promise.race([drained.then(() => false), expired])) {
           turn.dispose();

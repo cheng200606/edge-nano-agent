@@ -1,4 +1,5 @@
 import { DeviceServiceError } from "@device-agent/persistence/device-service";
+import { getAgentToolDescriptor } from "@device-agent/shared/agent-tool-descriptor";
 import { validateDeviceSpec } from "@device-agent/shared/device-spec-schema";
 import type { TSchema } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
@@ -44,15 +45,17 @@ export function createResourceHandler(deps: AgentToolsDeps) {
     return row;
   };
   const catalog = (scope: ToolScope) => createAgentTools({ ...deps, scope });
-  const describe = (tool: ReturnType<typeof catalog>[number]) => ({
-    name: tool.name,
-    description: tool.description,
-    schema: tool.parameters,
-    execution: ["use_command", "update_device_state", "log_event"].includes(tool.name)
-      ? "effect"
-      : "read",
-    approval: "none",
-  });
+  const describe = (tool: ReturnType<typeof catalog>[number]) => {
+    const descriptor = getAgentToolDescriptor(tool.name);
+    return {
+      name: tool.name,
+      description: tool.description,
+      schema: tool.parameters,
+      execution: descriptor?.execution ?? "read",
+      approval:
+        descriptor?.approval === "once" || descriptor?.approval === "always" ? "required" : "none",
+    };
+  };
   const invoke = async (
     name: string,
     scope: ToolScope,
@@ -82,6 +85,8 @@ export function createResourceHandler(deps: AgentToolsDeps) {
     if (deviceId && !productId)
       throw new ToolError("INVALID_SCOPE", "Select a product for this device.");
     if (productId) product(productId);
+    if (productId && deviceId && !service.getDeviceInProduct(productId, deviceId))
+      throw new ToolError("DEVICE_NOT_FOUND", "Device does not exist in this product.", 404);
     return { productId, deviceId };
   };
   const routes = prefixHttpRoutes("/api", {
@@ -166,6 +171,22 @@ export function createResourceHandler(deps: AgentToolsDeps) {
         const args: Record<string, unknown> = { ...p };
         for (const key of ["limit", "beforeId"]) if (q.has(key)) args[key] = Number(q.get(key));
         return invoke("query_event_page", p, args, req);
+      },
+    }),
+    "/products/:productId/devices/:deviceId/metrics": byMethod({
+      GET: (req, p) => {
+        const q = new URL(req.url).searchParams;
+        const args: Record<string, unknown> = { ...p };
+        for (const key of ["limit", "beforeId"]) if (q.has(key)) args[key] = Number(q.get(key));
+        return invoke("query_metric_page", p, args, req);
+      },
+    }),
+    "/products/:productId/devices/:deviceId/commands/:requestId": byMethod({
+      GET: (_, { productId, deviceId, requestId }) => {
+        const row = service.getCommand(requestId);
+        if (!row || row.productId !== productId || row.deviceId !== deviceId)
+          throw new ToolError("COMMAND_NOT_FOUND", "Command does not exist for this device.", 404);
+        return Response.json(row);
       },
     }),
     "/products/:productId/devices/:deviceId/state/desired": byMethod({

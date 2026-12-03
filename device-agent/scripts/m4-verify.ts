@@ -36,6 +36,7 @@ function check(label: string, ok: boolean, detail = ""): void {
 let gw: Awaited<ReturnType<typeof startGateway>> | null = null;
 try {
   gw = await startGateway({
+    home: dir,
     port: PORT,
     databasePath: join(dir, "m4.sqlite"),
     disableMqtt: true,

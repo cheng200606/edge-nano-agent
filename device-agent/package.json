@@ -27,6 +27,9 @@
     "mqtt:status": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/mqtt-broker.ps1 status",
     "e2e:m3": "bun scripts/m3-e2e.ts",
     "verify:m4": "bun scripts/m4-verify.ts",
+    "verify:transport": "bun scripts/verify-transport.ts",
+    "verify:package": "bun scripts/verify-package.ts",
+    "verify:sdk": "bun scripts/verify-package.ts --sdk",
     "demo": "bun scripts/demo.ts"
   },
   "devDependencies": {

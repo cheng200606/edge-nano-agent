@@ -494,6 +494,16 @@ export class DeviceService {
     return this.db.select().from(deviceCommands).where(eq(deviceCommands.id, id)).get();
   }
 
+  listRecentCommandsInProduct(productId: string, deviceId: string, limit = 10): DeviceCommandRow[] {
+    return this.db
+      .select()
+      .from(deviceCommands)
+      .where(and(eq(deviceCommands.productId, productId), eq(deviceCommands.deviceId, deviceId)))
+      .orderBy(desc(deviceCommands.sentAt), desc(deviceCommands.id))
+      .limit(limit)
+      .all();
+  }
+
   listPendingCommands(limit = 100): DeviceCommandRow[] {
     return this.db
       .select()

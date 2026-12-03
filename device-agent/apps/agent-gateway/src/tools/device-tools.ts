@@ -31,12 +31,20 @@ export function scopedDeviceTools(deps: AgentToolsDeps): AgentTool[] {
   const inspectTool: AgentTool<typeof inspect> = {
     name: "inspect_device",
     label: "Inspect device",
-    description: "Read device status, state and recent events.",
+    description: "Read device state, recent events, telemetry and command history.",
     parameters: inspect,
     execute: async (_, args) =>
       result({
         device: device("inspect_device", args),
         events: service.listDeviceEventsInProduct(productId, args.deviceId, 10),
+        telemetry: service.listDeviceEventsInProduct(
+          productId,
+          args.deviceId,
+          10,
+          undefined,
+          "telemetry",
+        ),
+        commands: service.listRecentCommandsInProduct(productId, args.deviceId),
       }),
   };
   const page = Type.Object(

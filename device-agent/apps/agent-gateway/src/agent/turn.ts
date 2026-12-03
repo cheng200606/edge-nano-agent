@@ -147,6 +147,7 @@ export class TurnService {
   private readonly tails = new Map<string, Promise<void>>();
   private readonly activeAgents = new Set<Agent>();
   private closed = false;
+  private disposed = false;
 
   constructor(options: TurnServiceOptions) {
     this.service = options.service;
@@ -198,7 +199,7 @@ export class TurnService {
     return this.enqueue(request.sessionId, () => this.runExclusive(request, message, options));
   }
 
-  /** 优雅关闭：先中止在飞的回合，再拒绝新请求。 */
+  /** 优雅关闭：拒绝新请求，再等待已入队的回合完成。 */
   drain(): Promise<void> {
     this.closed = true;
     return Promise.all(this.tails.values()).then(() => {});
@@ -206,6 +207,7 @@ export class TurnService {
 
   dispose(): void {
     this.closed = true;
+    this.disposed = true;
     for (const agent of this.activeAgents) agent.abort();
     this.activeAgents.clear();
     this.tails.clear();
@@ -257,8 +259,8 @@ export class TurnService {
         return key.length > 0 ? key : undefined;
       },
       sessionId: request.sessionId,
-      // 单工具场景下串行执行事件顺序可预测；M5 多工具时再评估并行
-      toolExecution: "sequential",
+      // Read tools can run together; use_command serializes per device.
+      toolExecution: "parallel",
     });
 
     const collected: AgentMessage[] = [];
@@ -419,7 +421,12 @@ export class TurnService {
   /** 同一 sessionId 串行（不同 session 并行）。前一回合失败不影响后一回合入队。 */
   private async enqueue<T>(key: string, task: () => Promise<T>): Promise<T> {
     const previous = this.tails.get(key) ?? Promise.resolve();
-    const run = previous.then(task, task);
+    const start = () => {
+      if (this.disposed)
+        throw new TurnError(TURN_ERRORS.TURN_SERVICE_CLOSED, "turn service is closed");
+      return task();
+    };
+    const run = previous.then(start, start);
     const settled: Promise<void> = run.then(
       () => undefined,
       () => undefined,

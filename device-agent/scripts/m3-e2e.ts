@@ -99,7 +99,7 @@ function check(label: string, ok: boolean, detail = ""): void {
 try {
   process.stdout.write(`db: ${dbPath}\n`);
   broker = await ensureBroker();
-  gw = await startGateway({ port: 3101, databasePath: dbPath, enableSimulator: true });
+  gw = await startGateway({ home: dir, port: 3101, databasePath: dbPath, enableSimulator: true });
 
   // 1. MQTT 连上
   const connected = await waitFor(() => (gw?.mqtt.isReady() ? true : undefined), 10_000);
@@ -123,8 +123,20 @@ try {
   );
 
   // 3. 命令闭环
-  const commandUrl =
-    gw.server.url + "/api/products/" + PRODUCT + "/devices/" + DEVICE + "/commands";
+  const commandUrl = `${gw.server.url}/api/products/${PRODUCT}/devices/${DEVICE}/commands`;
+  const toolUrl = new URL("/api/tools/use_command", gw.server.url);
+  const unscoped = await fetch(toolUrl);
+  toolUrl.searchParams.set("productId", PRODUCT);
+  toolUrl.searchParams.set("deviceId", DEVICE);
+  const scoped = await fetch(toolUrl);
+  const descriptor = await scoped.json();
+  check(
+    "Command descriptor is scoped, effectful and schema-backed",
+    unscoped.status === 404 &&
+      scoped.ok &&
+      descriptor.execution === "effect" &&
+      descriptor.schema?.properties?.id?.enum?.includes("set_mode") === true,
+  );
   async function invokeCommand(args: Record<string, unknown>) {
     return fetch(commandUrl, {
       method: "POST",
@@ -150,11 +162,18 @@ try {
         receipt.requestId && gw.service.getCommand(receipt.requestId)?.status === "completed",
       ),
   );
+  const ledgerResponse = receipt.requestId
+    ? await fetch(`${commandUrl}/${encodeURIComponent(receipt.requestId)}`)
+    : undefined;
+  check(
+    "REST command ledger returns the same receipt",
+    !!ledgerResponse?.ok && (await ledgerResponse.json()).status === "completed",
+  );
   const chat = await fetch(new URL("/api/chat", gw.server.url), {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
-      sessionId: "command-" + crypto.randomUUID(),
+      sessionId: `command-${crypto.randomUUID()}`,
       productId: PRODUCT,
       deviceId: DEVICE,
       message: `Set mode on ${DEVICE} to eco`,

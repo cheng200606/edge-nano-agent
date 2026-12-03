@@ -22,12 +22,17 @@ with urllib.request.urlopen(request, timeout=10) as response:
 const c = `#include <curl/curl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 int main(void) {
     const char *base = getenv("DEVICE_AGENT_URL");
     const char *token = getenv("DEVICE_AGENT_API_TOKEN");
     char url[4096], auth[4096];
-    int n = snprintf(url, sizeof url, "%s/api/products", base ? base : "http://127.0.0.1:3000");
+    if (!base || !*base) base = "http://127.0.0.1:3000";
+    size_t len = strlen(base);
+    while (len > 0 && base[len-1] == '/') len--;
+    if (len == 0 || len >= sizeof url) return 2;
+    int n = snprintf(url, sizeof url, "%.*s/api/products", (int)len, base);
     if (n < 0 || (size_t)n >= sizeof url) return 2;
     struct curl_slist *headers = NULL;
     if (token && *token) {
