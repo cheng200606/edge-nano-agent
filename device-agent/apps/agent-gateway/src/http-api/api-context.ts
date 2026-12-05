@@ -1,0 +1,35 @@
+/**
+ * API 层的依赖集合。
+ *
+ * 显式注入而不是全局单例：HTTP 层只依赖这几个门面，单测可以直接塞临时库、
+ * 假 health，不需要起整个网关。
+ */
+import type { DeviceService } from "@device-agent/persistence/device-service";
+import type { DeviceAgentConfig } from "@device-agent/shared/device-agent-config";
+
+import type { SkillCatalog } from "../agent/skills/index";
+import type { TimerManager } from "../automation/timers/timer-manager";
+import type { CommandDispatcher } from "../devices/command-dispatcher";
+import type { HealthRegistry } from "../standalone/health";
+import type { Logger } from "../utils/logger";
+
+export interface ApiDeps {
+  service: DeviceService;
+  config: DeviceAgentConfig;
+  health: HealthRegistry;
+  dispatcher: CommandDispatcher;
+  logger: Logger;
+  /** 网关版本（/api/health 里回显，与 /api/version 一致） */
+  version: string;
+  /** 运行态目录（只读回显，便于前端排查） */
+  home: string;
+  /** 进程启动时刻（毫秒），用于 uptimeMs */
+  startedAt: number;
+  /**
+   * 技能目录。存在时 `/api/tool-catalog` 会多出 `use_skill`，
+   * 否则工具目录与真实装配结果不一致（控制台会漏掉一个开不了/关不掉的开关）。
+   */
+  skills?: SkillCatalog;
+  /** 定时管理器。存在时工具目录会多出定时组 4 个工具。 */
+  timerManager?: TimerManager;
+}

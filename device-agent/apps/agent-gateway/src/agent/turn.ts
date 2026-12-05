@@ -13,16 +13,19 @@
  *
  * 与指南 5.3.4「同一会话复用同一个 pi session 实例」的差异（有意的取舍）：
  *   本实现每回合用会话文件 + 全新 `Agent` 实例重建 transcript，不做内存会话缓存。
- *   原因：M4 只有一个工具，重建成本可忽略；而"缓存的 session 里残留旧工具名"是
- *   指南「常见坑」第 3 条，重建反而绕开了。工具签名缓存（sha256(toolNames)）留到
- *   M5/LU-06 工具扩容、重建变贵时再上，届时 key 就是 `${sessionId}|${signature}`。
+ *   原因：工具集随作用域/白名单/场景动态变化，"缓存的 session 里残留旧工具名"是
+ *   指南「常见坑」第 3 条，重建反而绕开了。工具签名缓存（sha256(toolNames)）
+ *   留到工具数量继续膨胀、重建成本可观测时再上，届时 key 是
+ *   `${sessionId}|${signature}`。
  */
 import { join } from "node:path";
+import type { DatabaseHandle } from "@device-agent/persistence/db/client";
 import type { DeviceService } from "@device-agent/persistence/device-service";
 import type { DeviceAgentConfig, ModelConfig } from "@device-agent/shared/device-agent-config";
 import { validateDeviceSpec } from "@device-agent/shared/device-spec-schema";
 import type { AgentReplyEvent } from "@device-agent/shared/session-contract";
 import { validateSessionId } from "@device-agent/shared/session-contract";
+import { resolveWorkspaceRoot } from "@device-agent/shared/workspace-env";
 import {
   Agent,
   type AgentMessage,
@@ -30,12 +33,14 @@ import {
   type StreamFn,
 } from "@earendil-works/pi-agent-core";
 import { type AssistantMessage, contentText } from "@earendil-works/pi-ai";
-
+import type { TimerManager } from "../automation/timers/timer-manager";
 import type { Logger } from "../utils/logger";
+import type { ApprovalHandler, ExecutionPolicySnapshot } from "./capability-policy";
 import { createAgentStreamFn, describeModel, resolveAgentModel } from "./model";
 import { SessionStore, SessionStoreError } from "./session-store";
-import { buildSystemPrompt, type PromptDevice } from "./system-prompt";
-import { createAgentTools, toolNamesOf } from "./tools";
+import type { SkillCatalog } from "./skills/index";
+import { buildSystemPrompt, type PromptDevice, type PromptSkill } from "./system-prompt";
+import { type CommandDispatcherLike, createAgentCapabilities, toolNamesOf } from "./tools";
 
 /** 回合级错误码（HTTP 层映射成 4xx/5xx 的 code）。 */
 export const TURN_ERRORS = {
@@ -70,6 +75,12 @@ export interface TurnRequest {
   message: string;
   /** 作用域：只读该产品的设备。不传表示"全部产品" */
   productId?: string;
+  /** 设备作用域：use_command 等工具的 deviceId 会变成 Literal，结构上不能串设备 */
+  deviceId?: string;
+  /** 语音回合：按产品 metadata.voiceToolNames 再裁剪一次（指南 6.5.2） */
+  voice?: boolean;
+  /** 定时任务执行时的策略快照（指南 6.5.3）；不传表示不是定时触发 */
+  executionPolicy?: ExecutionPolicySnapshot;
 }
 
 export interface TurnRunOptions {
@@ -104,6 +115,21 @@ export interface TurnServiceOptions {
   timeZone?: string;
   /** 单条用户消息的最大长度，防止把整本书塞进上下文 */
   maxMessageChars?: number;
+  /** use_command 的下发入口；gateway 应传入已建好的 CommandDispatcher */
+  dispatcher?: CommandDispatcherLike;
+  /** 记忆工具使用的数据库连接；不传时从 service 取同一个连接 */
+  database?: DatabaseHandle;
+  /** 工作区根目录；默认 <仓库根>/workspace（尊重 DEVICE_AGENT_WORKSPACE） */
+  workspaceRoot?: string;
+  /** 已预授权的工具名；写文件/执行命令只有在这个列表里才放行 */
+  preauthorizedTools?: readonly string[];
+  /** 审批通道；M5 未接前端弹窗，默认没有通道 = 写操作拒绝 */
+  requestApproval?: ApprovalHandler;
+  approvalTimeoutMs?: number;
+  /** 技能目录（已按启动期校验加载）；不传则不装配 use_skill、提示词也没有技能段 */
+  skills?: SkillCatalog;
+  /** 定时管理器；不传则定时组工具不装配（避免模型调用必然失败的工具） */
+  timerManager?: TimerManager;
 }
 
 const DEFAULT_MAX_MESSAGE_CHARS = 16_000;
@@ -139,6 +165,15 @@ export class TurnService {
   private readonly now: () => Date;
   private readonly timeZone: string;
   private readonly maxMessageChars: number;
+  private readonly dispatcher?: CommandDispatcherLike;
+  private readonly database?: DatabaseHandle;
+  private readonly workspaceRoot: string;
+  private readonly toolWhitelist: readonly string[];
+  private readonly preauthorizedTools?: readonly string[];
+  private readonly requestApproval?: ApprovalHandler;
+  private readonly approvalTimeoutMs?: number;
+  private readonly skills?: SkillCatalog;
+  private readonly timerManager?: TimerManager;
   /** 同一 sessionId 的回合串行化：并发写同一个 jsonl 会交错 */
   private readonly tails = new Map<string, Promise<void>>();
   private readonly activeAgents = new Set<Agent>();
@@ -153,6 +188,15 @@ export class TurnService {
     this.now = options.now ?? (() => new Date());
     this.timeZone = options.timeZone ?? resolveTimeZone();
     this.maxMessageChars = options.maxMessageChars ?? DEFAULT_MAX_MESSAGE_CHARS;
+    this.dispatcher = options.dispatcher;
+    this.database = options.database;
+    this.workspaceRoot = options.workspaceRoot ?? resolveWorkspaceRoot();
+    this.toolWhitelist = options.config.permissions.tools;
+    this.preauthorizedTools = options.preauthorizedTools;
+    this.requestApproval = options.requestApproval;
+    this.approvalTimeoutMs = options.approvalTimeoutMs;
+    this.skills = options.skills;
+    this.timerManager = options.timerManager;
 
     const described = describeModel(this.modelConfig);
     this.logger.info("agent model ready", described);
@@ -214,16 +258,49 @@ export class TurnService {
     };
 
     const loaded = this.sessionStore.load(request.sessionId);
-    const tools = createAgentTools({ service: this.service, logger: this.logger });
+    const scope = this.collectScope(request.productId, request.deviceId);
+    const capabilities = createAgentCapabilities({
+      service: this.service,
+      logger: this.logger,
+      database: this.database,
+      dispatcher: this.dispatcher,
+      sessionId: request.sessionId,
+      scope: { productId: scope.productId, deviceId: request.deviceId },
+      workspaceRoot: this.workspaceRoot,
+      metadata: scope.metadata,
+      isVoiceTurn: request.voice === true,
+      executionPolicy: request.executionPolicy,
+      globalToolNames: this.toolWhitelist,
+      preauthorizedTools: this.preauthorizedTools,
+      requestApproval: this.requestApproval,
+      approvalTimeoutMs: this.approvalTimeoutMs,
+      skills: this.skills,
+      timerManager: this.timerManager,
+    });
+    const tools = capabilities.tools;
     const toolNames = toolNamesOf(tools);
-    const scope = this.collectScope(request.productId);
+
+    // 技能只注入目录（name + description），全文由 use_skill 按需加载
+    const promptSkills: PromptSkill[] = this.skills
+      ? this.skills
+          .list(capabilities.skillNames)
+          .map((skill) => ({ name: skill.name, description: skill.description }))
+      : [];
+
+    this.logger.debug("tools assembled", {
+      layers: capabilities.layers,
+      skills: promptSkills.length,
+      allowedSkills: capabilities.skillNames?.length ?? null,
+    });
+
     const systemPrompt = buildSystemPrompt({
       now: this.now(),
       timeZone: this.timeZone,
-      productId: request.productId,
+      productId: scope.productId,
       devices: scope.devices,
       commandIds: scope.commandIds,
       toolNames,
+      skills: promptSkills,
     });
 
     const agent = new Agent({
@@ -240,8 +317,8 @@ export class TurnService {
         return key.length > 0 ? key : undefined;
       },
       sessionId: request.sessionId,
-      // 单工具场景下串行执行事件顺序可预测；M5 多工具时再评估并行
-      toolExecution: "sequential",
+      // 全局并行；设备命令/写文件/执行命令用各自的 executionMode: "sequential" 串行
+      toolExecution: "parallel",
     });
 
     const collected: AgentMessage[] = [];
@@ -367,13 +444,30 @@ export class TurnService {
     };
   }
 
-  /** 作用域内的设备与允许的命令 ID（来自产品 DeviceSpec，作为数据注入提示词）。 */
-  private collectScope(productId?: string): {
+  /**
+   * 作用域内的设备与允许的命令 ID（来自产品 DeviceSpec，作为数据注入提示词）。
+   *
+   * 设备作用域只用于把 deviceId 收成 Literal；产品作用域仍以 productId 为准。
+   * 若只给了 deviceId，则从设备反查产品（找不到就保持无产品作用域，
+   * 由工具在 execute 时给出 "not registered" 的可读错误）。
+   */
+  private collectScope(
+    productId?: string,
+    deviceId?: string,
+  ): {
+    productId?: string;
     devices: PromptDevice[];
     commandIds: string[];
+    metadata?: unknown;
   } {
-    const productIds = productId
-      ? [productId]
+    let scopedProductId = productId;
+    if (!scopedProductId && deviceId) {
+      const device = this.service.findDeviceById(deviceId);
+      if (device) scopedProductId = device.productId;
+    }
+
+    const productIds = scopedProductId
+      ? [scopedProductId]
       : this.service.listProducts().map((product) => product.id);
     const devices: PromptDevice[] = [];
     const commandIds = new Set<string>();
@@ -387,16 +481,20 @@ export class TurnService {
           status: row.status,
         });
       }
-      const product = this.service.getProduct(id);
-      if (!product) continue;
-      const spec = validateDeviceSpec(product.deviceSpec);
+    }
+
+    let metadata: unknown;
+    if (scopedProductId) {
+      const product = this.service.getProduct(scopedProductId);
+      metadata = product?.metadata;
+      const spec = validateDeviceSpec(product?.deviceSpec);
       // strict:false 下布尔判别式不窄化，这里只认 data 是否存在（AGENTS.md 工程坑）
       if (spec.data) {
         for (const commandId of Object.keys(spec.data.commands)) commandIds.add(commandId);
       }
     }
 
-    return { devices, commandIds: [...commandIds] };
+    return { productId: scopedProductId, devices, commandIds: [...commandIds], metadata };
   }
 
   /** 同一 sessionId 串行（不同 session 并行）。前一回合失败不影响后一回合入队。 */

@@ -81,14 +81,24 @@ describe("会话 ID 校验", () => {
 });
 
 describe("工具描述符", () => {
-  test("内置工具都已登记", () => {
-    expect(listAgentToolDescriptors().length).toBe(BUILTIN_TOOL_DESCRIPTORS.length);
+  test("每个内置工具都能查到描述符", () => {
+    // 断言集合包含关系，而不是"注册表长度 === 内置长度"：
+    // 运行期还会有模块（如 workflow-tools）自注册描述符，写死数量必然误报。
+    const registered = new Set(listAgentToolDescriptors().map((d) => d.name));
+    for (const descriptor of BUILTIN_TOOL_DESCRIPTORS) {
+      expect(registered.has(descriptor.name)).toBe(true);
+    }
+  });
+
+  test("内置工具名不重复", () => {
+    const names = BUILTIN_TOOL_DESCRIPTORS.map((d) => d.name);
+    expect(new Set(names).size).toBe(names.length);
   });
 
   test("按名字查得到，分组正确", () => {
     expect(getAgentToolDescriptor("use_command")?.group).toBe("device");
     expect(getAgentToolDescriptor("save_workflow")?.group).toBe("workflow");
-    expect(getAgentToolDescriptor("set_timer")?.group).toBe("timer");
+    expect(getAgentToolDescriptor("schedule_task")?.group).toBe("timer");
     expect(getAgentToolDescriptor("nope")).toBeUndefined();
   });
 
@@ -100,7 +110,8 @@ describe("工具描述符", () => {
   });
 
   test("写文件类工具要求审批", () => {
-    expect(getAgentToolDescriptor("write_workspace_file")?.approval).toBe("always");
+    expect(getAgentToolDescriptor("write_file")?.approval).toBe("always");
+    expect(getAgentToolDescriptor("execute_command")?.approval).toBe("always");
     expect(getAgentToolDescriptor("inspect_device")?.approval).toBe("never");
   });
 });
