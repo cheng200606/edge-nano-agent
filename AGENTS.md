@@ -16,7 +16,7 @@
 - 目录约定（指南 README §6）：`apps/agent-gateway/`（唯一可执行应用）+ `packages/{shared,persistence,iot-platform,prompts,skitter}` + `web/`；运行态 `.device_agent/`（config.json / device_agent.sqlite / logs）不提交
 - MQTT broker：EMQX 5.x 或 Mosquitto（M3/LU-04 起需要）；**本机用真实 mosquitto 2.1.4，项目托管在 1884**（1883 被安装器服务占用，停止需管理员，故避开）
 
-## 进度（截至 2026-12-05，`main` = `94b2210`）
+## 进度（截至 2026-12-05，`main` = `beca801`）
 代码位于 `device-agent/`。**注意本仓库有两条并行开发线，当前主线是在对方那条线上补齐的**：
 
 > 2026-12-03 另一条线推了 `f4091f1` / `e35b8ec`（scoped device tools + TLS + SDK 打包校验 + `docs/答辩与验收.md`、`docs/课程覆盖矩阵.md`、`tests/e2e.sh`）。
@@ -37,7 +37,7 @@
 质量门（2026-12-05 实测）：
 - `bun test` **429 pass / 0 fail**（29 文件）
 - `bun run typecheck` **0 error**
-- `bun run lint` ⚠️ **当前 exit 1**，原因是 `biome.json` 的 `$schema` 写着 2.0.0 而 CLI 是 2.4.5（配置版本不匹配），**不是代码问题**；代码层面的 fixable 提示只有 `useTemplate` / 未使用 import
+- `bun run lint` **exit 0**（158 文件，1 warning / 10 infos，均非阻断）
 - 回归脚本：`bun run db:check` OK、`bun run e2e:m3` OK、`bun run verify:m4` OK、`bun run verify:merge` 18 项 OK
 
 尚未完成（如实记录）：
@@ -61,12 +61,11 @@
 - **11.24–11.28**：M0–M4 落地（骨架 → 契约 → 24 表持久化 → 真实 MQTT 设备闭环 → Agent 单轮 SSE），`bun test` 到 123 pass
 - **11.29–12.02**：M5–M8 在我方 `feat/m5-m8` 线上完成（17 工具 / 完整 REST / 工作流引擎 / 定时+技能），513 pass
 - **12.03**：另一条线推 `e35b8ec`（scoped device tools + TLS + SDK 打包 + 答辩文档 + `tests/e2e.sh`）
-- **12.05**：用户裁决「以 `e35b8ec` 为准，只补它没有的」，移植得到 `94b2210`（429 pass，main）
+- **12.05**：用户裁决「以 `e35b8ec` 为准，只补它没有的」，移植得到 `94b2210`，随后 `65eb8dd` 修文档、`beca801` 对齐 biome schema（429 pass，main）
 
 **剩余项（截止 12-07）**：
 1. **M9 / LU-12 控制台**（`web/` 为空）—— 若时间不够，按裁剪方案只做设计说明
 2. **课程交付物**：报告 docx、答辩 PPT、现场演示话术 —— 优先级最高，代码已可交付
-3. `biome.json` 的 `$schema` 版本对齐（2.0.0 → 2.4.5），让 `bun run lint` 恢复 exit 0
 
 原裁剪原则仍适用：单元超期立即砍到"验收命令能跑"的最小实现；契约先定死、状态落库、异常分支必写（指南 §7 三件事）。
 
