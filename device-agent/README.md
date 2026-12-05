@@ -79,7 +79,7 @@ curl -N -X POST localhost:3000/api/chat \
 | `bun run verify:transport` | HTTP/TLS、防误降级、请求 ID 与超时强制关闭 |
 | `bun run verify:package` | 独立目录运行打包产物与迁移 |
 | `bun run verify:sdk` | 用打出的网关实际运行 SDK 客户端 |
-| `bash tests/e2e.sh` | 六个运行场景 + 两项设计走查的统一入口 |
+| `bash tests/e2e.sh` | 六个运行场景的统一入口（工作流 / 定时由 177 条自动化测试覆盖） |
 | `bun run mqtt:start` / `stop` / `status` | 项目托管 mosquitto |
 
 ---
@@ -395,12 +395,12 @@ device-agent/
 | M6 通道与 API | LU-07 | ✅ HTTP/SSE + REST + TLS + 优雅关闭；IM / A2A / 语音通道未接（设计走查） |
 | M7 工作流 | LU-09 | ✅ 5 触发器 / 8 操作符 / 7 动作 / 6 节点 + 去重 + 防自激 |
 | M8 定时 + 技能 | LU-10 | ✅ 3 种调度 + 自写 cron + 策略快照 + `SKILL.md` 校验 |
-| M9 控制台 + 发布 | LU-12 / LU-13 | 🔶 打包可执行与迁移已验；**Web 控制台未做**（`web/` 为空），计量与正式分发未实现 |
+| M9 控制台 + 发布 | LU-12 / LU-13 | 🔶 LU-13 打包可执行与迁移已验；**LU-12 控制台未做**（未创建 `web/`），计量与正式分发未实现 |
 
-### 尚未产出（如实记录）
+### 交付状态（2026-12-05 实测）
 
-- **课程报告（docx/pdf）**、**答辩 PPT**、**现场演示话术脚本** —— 均未产出。`bun run demo` 是可运行的演示程序，不是话术
-- `bun run lint` 当前 **exit 1**：`biome.json` 的 `$schema` 是 2.0.0 而 CLI 是 2.4.5，属配置版本不匹配，不是代码问题
+- 课程交付物已产出：`docs/边缘计算课程报告.docx`（约 32 页 / 14 表）、`docs/答辩PPT.pptx`（12 页 16:9）、`docs/演示话术脚本.md`（521 行，含翻车补救与 Q&A）
+- `bun run lint` **exit 0**（1 warning / 10 infos，均非阻断）；`beca801` 起 `biome.json` 的 `$schema` 已与 CLI 2.4.5 对齐
 
 ---
 
@@ -409,6 +409,6 @@ device-agent/
 - `bun run verify:transport`：HTTP/TLS、防止误降级、请求 ID 与超时强制关闭。
 - `bun run build && bun run verify:package`：独立目录运行可执行文件和迁移。
 - `bun run verify:sdk`：用上一步打出的网关下载并实际运行四种客户端。
-- `bash tests/e2e.sh`：六个运行场景与两项设计走查的统一入口。工具链和实测边界见[答辩与验收](docs/答辩与验收.md)。
+- `bash tests/e2e.sh`：六个运行场景的统一入口；工作流与定时执行由 177 条自动化测试覆盖。工具链和实测边界见[答辩与验收](docs/答辩与验收.md)。
 
 外部监听要求 API token 与 TLS；配置方式见答辩文档。SDK 包不含令牌，客户端运行时读取环境变量。

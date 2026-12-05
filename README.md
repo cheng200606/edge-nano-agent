@@ -1,6 +1,6 @@
 # edge-nano-agent
 
-> 边缘计算课程大作业 · **按老师下发的《Device-Agent 开发指南》用 TypeScript / Bun 还原 `device-agent 0.5.1`** · 截止 2026-12-05
+> 边缘计算课程大作业 · **按老师下发的《Device-Agent 开发指南》用 TypeScript / Bun 还原 `device-agent 0.5.1`** · 截止 2026-12-07
 >
 > 验收口径：M0–M8 按 **L2 行为一致**（同样的输入产生同样的可观察行为），L3 逐字一致只对
 > `use_command` / `workflow-runner` / `timer-runner` 三个文件做走查。
@@ -22,7 +22,7 @@ bun run demo     # 一条命令：自启真实 mosquitto + 网关 + 本地设备
 不想起 MQTT 也能验 Agent 链路：
 
 ```bash
-bun run verify:m4     # 15 项断言，不依赖 broker
+bun run verify:m4     # 16 项断言，不依赖 broker
 ```
 
 ---
@@ -40,7 +40,7 @@ bun run verify:m4     # 15 项断言，不依赖 broker
 | M6 通道与 API | LU-07 | ✅ | 产品/设备/事件/命令 + 工作流/定时 REST；405+`Allow`；配置脱敏；优雅关闭 |
 | M7 工作流 | LU-09 | ✅ | 5 触发器 / 8 操作符 / 7 动作 / 6 节点；六条图校验；去重 + 防自激 |
 | M8 定时 + 技能 | LU-10 | ✅ | 自写 5 字段 cron（时区/DST）+ 调度器 + 策略快照；`SKILL.md` 校验 + `use_skill` |
-| M9 控制台 + 发布 | LU-12 / LU-13 | 🔶 | 打包可执行与迁移已验；**Web 控制台未做** |
+| M9 控制台 + 发布 | LU-12 / LU-13 | 🔶 | LU-13 打包可执行与迁移已验；**LU-12 Web 控制台未做**（未创建 `web/`） |
 
 > **开发线说明**：本仓库在 2026-12-03 出现了第二条开发线（`e35b8ec`，scoped device tools + TLS + SDK 打包 + 答辩文档）。
 > 当前 `main` 是「以该线为基线、补齐 M5–M8」的结果（`94b2210`）。我方完整版本存于分支 `feat/m5-m8`（`25c93cc`）。
@@ -54,7 +54,7 @@ bun run verify:m4     # 15 项断言，不依赖 broker
 | 命令 | 验证什么 | 当前结果 |
 | --- | --- | --- |
 | `bun run typecheck` | tsc 类型检查 | 0 error |
-| `bun run lint` | Biome（格式化 + lint + import 排序） | ⚠️ **exit 1**：`biome.json` 的 `$schema` 2.0.0 与 CLI 2.4.5 不匹配（配置问题，非代码问题） |
+| `bun run lint` | Biome（格式化 + lint + import 排序） | ✅ **exit 0**（1 warning / 10 infos，均非阻断） |
 | `bun test` | 单元测试 + 集成测试 | **429 pass / 0 fail**（29 文件） |
 | `bun run db:check` | 起临时库跑完迁移，核对表数与 PRAGMA | 24 表 / WAL / FK on |
 | `bun run e2e:m3` | 真实 broker 上的设备闭环 | 全 PASS |
@@ -64,7 +64,7 @@ bun run verify:m4     # 15 项断言，不依赖 broker
 | `bun run demo` | 答辩现场演示 | 可用 |
 | `bun run build` | 编译单文件可执行 + 发行拷 drizzle | `dist/device-agent.exe` 111 MB，实测可启动 |
 
-> `bun run lint` 的 exit 1 只需把 `biome.json` 的 `$schema` 改为 `https://biomejs.dev/schemas/2.4.5/schema.json` 即可恢复；代码层面没有 error，只有 `useTemplate` / 未使用 import 这类可自动修复的提示。
+> 2026-12-05 复跑：`bun run lint` **exit 0**（1 warning / 10 infos）；`bun test` **429 pass / 0 fail**；`verify:m4` 16 项、`verify:merge` 18 项全 PASS。`beca801` 已把 `biome.json` 的 `$schema` 对齐到 CLI 2.4.5。
 
 ---
 
@@ -78,8 +78,8 @@ edge-nano-agent/
 │  ├─ packages/                 shared / persistence / iot-platform / prompts / skitter
 │  ├─ config/                   mosquitto.conf + config.schema.json
 │  ├─ drizzle/                  drizzle-kit 生成的迁移
-│  ├─ docs/                     答辩与验收、课程覆盖矩阵
-│  ├─ tests/e2e.sh              六场景 + 两走查统一入口
+│  ├─ docs/                     报告 docx、答辩 PPT、话术脚本、答辩与验收、课程覆盖矩阵
+│  ├─ tests/e2e.sh              六个运行场景统一入口（工作流/定时由自动化测试覆盖）
 │  ├─ scripts/                  demo / e2e / verify / merge-probe / build / broker / db 自检
 │  └─ README.md                 实现细节与已知偏差
 └─ （归档）EdgeGuard 旧方案      01-*.md / 02-*.md / 03-*.md / services/ / docker/ 等
