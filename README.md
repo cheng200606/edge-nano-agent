@@ -36,7 +36,7 @@ bun run verify:m4     # 16 项断言，不依赖 broker
 | M2 持久化 | LU-03 | ✅ | **24 张表** Drizzle schema + drizzle-kit 迁移 + `DeviceService` 门面 |
 | M3 设备闭环 | LU-04 | ✅ | 真实 mosquitto + MQTT 入口 + 命令台账四态 + 本地模拟器 |
 | M4 Agent 单轮 | LU-05 | ✅ | `POST /api/chat` SSE、pi-agent-core 的 `Agent` 类、mock↔真模型一行配置切换 |
-| M5 工具系统 | LU-06 | ✅ | 设备（scoped）+ 记忆 4 + 工作区 4 + 工作流 4 + 定时 4 + 技能 1；按作用域装配，`/api/tool-catalog` 实测 18 |
+| M5 工具系统 | LU-06 | ✅ | 设备（scoped）+ 记忆 4 + 工作区 4 + 工作流 4 + 定时 4 + 技能 1 + 服务日志 1；按作用域装配，`/api/tool-catalog` 实测 19 |
 | M6 通道与 API | LU-07 | ✅ | 产品/设备/事件/命令 + 工作流/定时 REST；405+`Allow`；配置脱敏；优雅关闭 |
 | M7 工作流 | LU-09 | ✅ | 5 触发器 / 8 操作符 / 7 动作 / 6 节点；六条图校验；去重 + 防自激 |
 | M8 定时 + 技能 | LU-10 | ✅ | 自写 5 字段 cron（时区/DST）+ 调度器 + 策略快照；`SKILL.md` 校验 + `use_skill` |
@@ -55,7 +55,7 @@ bun run verify:m4     # 16 项断言，不依赖 broker
 | --- | --- | --- |
 | `bun run typecheck` | tsc 类型检查 | 0 error |
 | `bun run lint` | Biome（格式化 + lint + import 排序） | ✅ **exit 0**（1 warning / 10 infos，均非阻断） |
-| `bun test` | 单元测试 + 集成测试 | **429 pass / 0 fail**（29 文件） |
+| `bun test` | 单元测试 + 集成测试 | **433 pass / 0 fail**（30 文件） |
 | `bun run db:check` | 起临时库跑完迁移，核对表数与 PRAGMA | 24 表 / WAL / FK on |
 | `bun run e2e:m3` | 真实 broker 上的设备闭环 | 全 PASS |
 | `bun run verify:m4` | SSE 端到端（不依赖 broker） | 全 PASS |
@@ -64,7 +64,7 @@ bun run verify:m4     # 16 项断言，不依赖 broker
 | `bun run demo` | 答辩现场演示 | 可用 |
 | `bun run build` | 编译单文件可执行 + 发行拷 drizzle | `dist/device-agent.exe` 111 MB，实测可启动 |
 
-> 2026-12-05 复跑：`bun run lint` **exit 0**（1 warning / 10 infos）；`bun test` **429 pass / 0 fail**；`verify:m4` 16 项、`verify:merge` 18 项全 PASS。`beca801` 已把 `biome.json` 的 `$schema` 对齐到 CLI 2.4.5。
+> 2026-12-05 复跑：`bun run lint` **exit 0**（160 文件，1 warning / 10 infos）；`bun test` **433 pass / 0 fail**（30 文件）；`verify:m4` 16 项、`verify:merge` 18 项全 PASS。`beca801` 已把 `biome.json` 的 `$schema` 对齐到 CLI 2.4.5。
 
 ---
 

@@ -16,7 +16,7 @@
 - 目录约定（指南 README §6）：`apps/agent-gateway/`（唯一可执行应用）+ `packages/{shared,persistence,iot-platform,prompts,skitter}` + `web/`；运行态 `.device_agent/`（config.json / device_agent.sqlite / logs）不提交
 - MQTT broker：EMQX 5.x 或 Mosquitto（M3/LU-04 起需要）；**本机用真实 mosquitto 2.1.4，项目托管在 1884**（1883 被安装器服务占用，停止需管理员，故避开）
 
-## 进度（截至 2026-12-05，`main` = `beca801`）
+## 进度（截至 2026-12-05，`main` = `49f0e89` 代码基线；其后仅有文档修正）
 代码位于 `device-agent/`。**注意本仓库有两条并行开发线，当前主线是在对方那条线上补齐的**：
 
 > 2026-12-03 另一条线推了 `f4091f1` / `e35b8ec`（scoped device tools + TLS + SDK 打包校验 + `docs/答辩与验收.md`、`docs/课程覆盖矩阵.md`、`tests/e2e.sh`）。
@@ -29,21 +29,21 @@
 - **M2 / LU-03 持久化** ✅ 24 张表 Drizzle schema + drizzle-kit 迁移 + `DeviceService` 门面（幂等注册、游标分页、命令台账四态、事务级联删除）
 - **M3 / LU-04 设备闭环** ✅ 真实 mosquitto(1884) + MQTT 入口 + 命令台账回填 + 本地模拟器；`bun run e2e:m3` 十项断言全 PASS
 - **M4 / LU-05 Agent 单轮** ✅ `POST /api/chat` SSE 流式；用 pi-agent-core 的 `Agent` 类（**无手写循环**）；mock StreamFn 一行配置换真模型；会话落 `pi-sessions/<id>.jsonl`
-- **M5 / LU-06 工具系统** ✅ 设备工具（对方实现，scoped `deviceId` Literal）+ 记忆 4 + 工作区 4 + 工作流 4 + 定时 4 + 技能 1；按作用域动态装配，`/api/tool-catalog` 实测 18 个；产品白名单/语音/定时快照三道裁剪；`use_command` 全链路
+- **M5 / LU-06 工具系统** ✅ 设备工具（对方实现，scoped `deviceId` Literal）+ 记忆 4 + 工作区 4 + 工作流 4 + 定时 4 + 技能 1 + 服务日志 1；按作用域动态装配，`/api/tool-catalog` 实测 19 个；产品白名单/语音/定时快照三道裁剪；`use_command` 全链路
 - **M6 / LU-07 REST** ✅ 产品/设备/事件/标签/命令/运维 + 工作流/定时端点；405 + `Allow` 头；`/api/config` 递归脱敏；优雅关闭（drain → 等空闲 → 逐层关闭）
 - **M7 / LU-09 工作流** ✅ 5 触发器 / 8 操作符 / 7 动作 / 6 节点；六条图校验；去重键；防自激三道防线；陈旧 running 启动收敛
 - **M8 / LU-10 定时 + 技能** ✅ 自写 5 字段 cron（含时区、DST 多候选）+ 3 种调度类型 + 调度器（单轮 20 / 并发 8 / misfire）+ 策略快照；`SKILL.md` 校验、路径逃逸拒绝、`use_skill`
 
 质量门（2026-12-05 实测）：
-- `bun test` **429 pass / 0 fail**（29 文件）
+- `bun test` **433 pass / 0 fail**（30 文件）
 - `bun run typecheck` **0 error**
-- `bun run lint` **exit 0**（158 文件，1 warning / 10 infos，均非阻断）
+- `bun run lint` **exit 0**（160 文件，1 warning / 10 infos，均非阻断）
 - 回归脚本：`bun run db:check` OK、`bun run e2e:m3` OK、`bun run verify:m4` OK、`bun run verify:merge` 18 项 OK
 
 尚未完成（如实记录）：
-- **M9 / LU-12 控制台**：未做，`web/` 仍为空
+- **M9 / LU-12 控制台**：本轮未做（未创建 `web/`），按计划后续补齐
 - **课程交付物**：✅ 已产出 —— `docs/边缘计算课程报告.docx`（32 页）、`docs/答辩PPT.pptx`（12 页 16:9）、`docs/演示话术脚本.md`（521 行，含翻车补救与 Q&A）
-- `/api/tool-catalog` 只列真实装配的 18 个，不是描述符表全量（刻意如此：目录必须与实际可用性一致）
+- `/api/tool-catalog` 只列真实装配的 19 个，不是描述符表全量（刻意如此：目录必须与实际可用性一致）
 
 ## 硬性规则（评分红线，违反即扣分）
 - **L1 契约一致**（占 20%）：接口路径、工具名、配置项必须与原系统相同；端口 3000 默认只监听 127.0.0.1（写死 0.0.0.0 是安全事故）；`/livez` 不查库、`/readyz` 语义分离
@@ -64,7 +64,7 @@
 - **12.05**：用户裁决「以 `e35b8ec` 为准，只补它没有的」，移植得到 `94b2210`，随后 `65eb8dd` 修文档、`beca801` 对齐 biome schema（429 pass，main）
 
 **剩余项（截止 12-07）**：
-1. **M9 / LU-12 控制台**（`web/` 为空）—— 若时间不够，按裁剪方案只做设计说明
+1. **M9 / LU-12 控制台**（未创建 `web/`）—— 本轮先不做，按计划后续补齐；若时间不够，按裁剪方案只做设计说明
 2. **课程交付物**：报告 docx、答辩 PPT、现场演示话术 —— 优先级最高，代码已可交付
 
 原裁剪原则仍适用：单元超期立即砍到"验收命令能跑"的最小实现；契约先定死、状态落库、异常分支必写（指南 §7 三件事）。
