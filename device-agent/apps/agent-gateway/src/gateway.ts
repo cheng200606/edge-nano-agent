@@ -24,14 +24,20 @@ import {
 } from "@device-agent/shared/device-agent-config";
 import { resolveRuntimeBaseDir } from "@device-agent/shared/runtime-paths";
 import { resolveDeviceAgentHome } from "@device-agent/shared/workspace-env";
-
+import { createRuntimeSkills } from "./agent/skills/registry";
 import { TurnService, type TurnServiceOptions } from "./agent/turn";
+import { createTimerAutomation } from "./automation/timers/wiring";
+import { createTurnWorkflowAgentRunner } from "./automation/workflow/agent-runner";
+import { createWorkflowEventBridge } from "./automation/workflow/event-bridge";
 import { CommandDispatcher } from "./devices/command-dispatcher";
 import { attachIngress } from "./devices/mqtt-ingress";
 import { MqttLink } from "./devices/mqtt-link";
 import { DeviceSimulator } from "./devices/simulator";
+import type { ApiDeps } from "./http-api/api-context";
 import { createChatHandler } from "./http-api/chat";
 import { createResourceHandler } from "./http-api/resources";
+import { createApiRouter } from "./http-api/routes";
+import { createWorkflowRuntime } from "./http-api/workflows-api";
 import { createHealthRegistry, type HealthRegistry } from "./standalone/health";
 import { resolveHttpSecurity } from "./standalone/http-security";
 import { createHttpServer, type HttpServerHandle } from "./standalone/http-server";
@@ -165,6 +171,61 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
     dispatcher,
     logger: createLogger("Agent"),
     streamFn: opts.streamFn,
+    database: handle,
+    workspaceRoot: home,
+  });
+
+  // ---------------- 技能 / 工作流 / 定时（M5–M8） ----------------
+  // 三者都依赖设备库与 Agent 回合，所以只能在 turn 之后构造；
+  // 构造完再回挂到 turn（定时工具与工作流工具需要它们）。
+  const startedAt = Date.now();
+  const skills = createRuntimeSkills({ logger: createLogger("Skills") });
+  const apiDeps: ApiDeps = {
+    service,
+    config: loaded.config,
+    health,
+    dispatcher,
+    logger: createLogger("HttpApi"),
+    version: "0.5.1",
+    home,
+    startedAt,
+    skills,
+  };
+  const workflowRuntime = createWorkflowRuntime(apiDeps, {
+    agentRunner: createTurnWorkflowAgentRunner(turn),
+  });
+  const workflowBridge = createWorkflowEventBridge({
+    runner: workflowRuntime.runner,
+    service,
+    logger: createLogger("WorkflowBridge"),
+  });
+  workflowBridge.start();
+
+  const timers = createTimerAutomation({
+    handle,
+    turns: turn,
+    logger: createLogger("Timers"),
+    // 不传 = 空工具集（fail-closed）；显式给部署级白名单
+    defaultExecutionPolicy: () => ({ toolNames: loaded.config.permissions.tools }),
+  });
+  await timers.start();
+  turn.attachRuntime({ timerManager: timers.manager, workflows: workflowRuntime.workflows });
+  const api = createApiRouter(
+    { ...apiDeps, timerManager: timers.manager },
+    { timers: timers.manager, workflowRuntime },
+  );
+  log.info("automation ready", {
+    skills: skills.availableNames().length,
+    timers: "on",
+    workflows: "on",
+    apiRoutes: api.routes.length,
+  });
+  // 既有的 resources 处理器（本仓库新路由之外的那部分）
+  const resourceHandler = createResourceHandler({
+    service,
+    dispatcher,
+    logger: log,
+    allowedTools: loaded.config.permissions.tools,
   });
 
   // ---------------- HTTP ----------------
@@ -177,12 +238,15 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
       health,
       home,
       config: loaded.config,
-      resources: createResourceHandler({
-        service,
-        dispatcher,
-        logger: log,
-        allowedTools: loaded.config.permissions.tools,
-      }),
+      resources: async (req) => {
+        // 顺序很重要：**既有 resources 处理器优先**。
+        // 两条实现线在 /api/products/.../commands 这类路径上重叠，
+        // 以既有实现为准（它的 e2e 断言更严格：等 MQTT 回执、跨设备 403）。
+        // 既有处理器未命中（返回 undefined）时才落到本仓库的 /api 路由表。
+        const inherited = await resourceHandler(req);
+        if (inherited) return inherited;
+        return api.handle(req);
+      },
       chat: createChatHandler({ turn, logger: createLogger("Chat") }),
     });
   } catch (error) {
@@ -235,6 +299,8 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
       }
     });
     if (simulator) await step("closing simulator", () => simulator.stop());
+    await step("closing workflow bridge", () => workflowBridge.stop());
+    await step("stopping timer runner", () => timers.stop());
     await step("closing channels", () => mqtt.close());
     await step("stopping timers", () => clearInterval(sweep));
     await step("closing db", () => service.dispose());

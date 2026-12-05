@@ -18,7 +18,9 @@
  *   M5/LU-06 工具扩容、重建变贵时再上，届时 key 就是 `${sessionId}|${signature}`。
  */
 import { join } from "node:path";
+import type { DatabaseHandle } from "@device-agent/persistence/db/client";
 import type { DeviceService } from "@device-agent/persistence/device-service";
+import type { WorkflowService } from "@device-agent/persistence/workflow-service";
 import type { DeviceAgentConfig, ModelConfig } from "@device-agent/shared/device-agent-config";
 import { validateDeviceSpec } from "@device-agent/shared/device-spec-schema";
 import type { AgentReplyEvent } from "@device-agent/shared/session-contract";
@@ -30,11 +32,14 @@ import {
   type StreamFn,
 } from "@earendil-works/pi-agent-core";
 import { type AssistantMessage, contentText } from "@earendil-works/pi-ai";
+import type { TimerManager } from "../automation/timers/timer-manager";
 import type { CommandDispatcher } from "../devices/command-dispatcher";
 import type { Logger } from "../utils/logger";
 import { createAgentStreamFn, describeModel, resolveAgentModel } from "./model";
 import { SessionStore, SessionStoreError } from "./session-store";
+import type { SkillCatalog } from "./skills/index";
 import { buildSystemPrompt, type PromptDevice } from "./system-prompt";
+import type { ApprovalHandler } from "./tool-approval";
 import { createAgentTools, toolNamesOf } from "./tools";
 
 /** 回合级错误码（HTTP 层映射成 4xx/5xx 的 code）。 */
@@ -71,6 +76,17 @@ export interface TurnRequest {
   /** 作用域：只读该产品的设备。不传表示"全部产品" */
   productId?: string;
   deviceId?: string;
+  /**
+   * 本回合的能力裁剪（指南 6.5.2 / 6.5.3）。
+   *
+   * - 不传 = 用网关配置里的 `permissions.tools`
+   * - `toolNames` 数组（含空数组）= 严格白名单；**空数组表示一个工具都不给**
+   * - 定时任务把创建时的策略快照存在这里，避免"创建时只能查、执行时却能下命令"
+   */
+  executionPolicy?: {
+    toolNames?: readonly string[];
+    skillNames?: readonly string[];
+  };
 }
 
 export interface TurnRunOptions {
@@ -106,6 +122,23 @@ export interface TurnServiceOptions {
   timeZone?: string;
   /** 单条用户消息的最大长度，防止把整本书塞进上下文 */
   maxMessageChars?: number;
+  /**
+   * 以下为 M5–M8 工具的依赖（全部可选）。
+   * 不传时对应工具组**不装配**，而不是装配一个执行必失败的空壳。
+   */
+  /** 记忆 / 工作区工具直接读写同一 SQLite 连接 */
+  database?: DatabaseHandle;
+  /** 技能目录；存在才装配 `use_skill` */
+  skills?: SkillCatalog;
+  /** 定时管理器；存在才装配定时组 */
+  timerManager?: TimerManager;
+  /** 工作区工具的白名单根目录（绝对路径） */
+  workspaceRoot?: string;
+  /** 工作流服务；存在才装配工作流组 */
+  workflows?: WorkflowService;
+  /** 副作用工具的审批通道（不传 = 默认拒绝） */
+  requestApproval?: ApprovalHandler;
+  preauthorizedTools?: readonly string[];
 }
 
 const DEFAULT_MAX_MESSAGE_CHARS = 16_000;
@@ -136,6 +169,13 @@ export class TurnService {
   readonly sessionStore: SessionStore;
   readonly modelConfig: ModelConfig;
   private readonly dispatcher?: CommandDispatcher;
+  private readonly database?: DatabaseHandle;
+  private readonly skills?: SkillCatalog;
+  private timerManager?: TimerManager;
+  private readonly workspaceRoot?: string;
+  private workflows?: WorkflowService;
+  private readonly requestApprovalHandler?: ApprovalHandler;
+  private readonly preauthorizedTools?: readonly string[];
   private readonly service: DeviceService;
   private readonly allowedTools: readonly string[];
   private readonly logger: Logger;
@@ -153,6 +193,13 @@ export class TurnService {
     this.service = options.service;
     this.allowedTools = options.config.permissions.tools;
     this.dispatcher = options.dispatcher;
+    this.database = options.database;
+    this.skills = options.skills;
+    this.timerManager = options.timerManager;
+    this.workspaceRoot = options.workspaceRoot;
+    this.workflows = options.workflows;
+    this.requestApprovalHandler = options.requestApproval;
+    this.preauthorizedTools = options.preauthorizedTools;
     this.logger = options.logger;
     this.modelConfig = options.config.models.agent;
     this.sessionStore = options.sessionStore ?? new SessionStore(join(options.home, "pi-sessions"));
@@ -168,6 +215,18 @@ export class TurnService {
   /** 模型描述（Agent 每回合都用同一张表；只有 config 变才需要重启） */
   get model() {
     return resolveAgentModel(this.modelConfig);
+  }
+
+  /**
+   * 运行期挂载定时器与工作流服务。
+   *
+   * 为什么不是构造参数：`TimerManager` 需要 `TurnService`（执行定时任务时跑一个回合），
+   * 而定时工具又需要 `TimerManager`，两者天然循环。构造后再挂载可以打破这个环，
+   * 且挂载前定时/工作流工具组**不会装配**（而不是装配成调用必失败的壳）。
+   */
+  attachRuntime(runtime: { timerManager?: TimerManager; workflows?: WorkflowService }): void {
+    if (runtime.timerManager) this.timerManager = runtime.timerManager;
+    if (runtime.workflows) this.workflows = runtime.workflows;
   }
 
   /**
@@ -227,12 +286,25 @@ export class TurnService {
     };
 
     const loaded = this.sessionStore.load(request.sessionId);
+    // executionPolicy 优先于网关配置：空数组 = 一个工具都不给（谨慎优先）
+    const allowedTools = request.executionPolicy?.toolNames ?? this.allowedTools;
     const tools = createAgentTools({
       service: this.service,
       logger: this.logger,
       scope: request,
-      allowedTools: this.allowedTools,
+      allowedTools,
       dispatcher: this.dispatcher,
+      database: this.database,
+      sessionId: request.sessionId,
+      skills: this.skills,
+      allowedSkillNames: request.executionPolicy?.skillNames,
+      timerManager: this.timerManager,
+      workspaceRoot: this.workspaceRoot,
+      workflows: this.workflows,
+      requestApproval: this.requestApprovalHandler,
+      preauthorizedTools: this.preauthorizedTools,
+      // 定时工具建任务时要把"本回合真实可用的工具"冻结成快照，此时列表还没算完
+      finalToolNames: () => toolNamesOf(tools),
     });
     const toolNames = toolNamesOf(tools);
     const scope = this.collectScope(request.productId);

@@ -12,12 +12,21 @@
  * `/api/tool-catalog`（M7）、控制台开关、模型看到的工具名三处一致。
  */
 
+import type { DatabaseHandle } from "@device-agent/persistence/db/client";
 import type { DeviceService } from "@device-agent/persistence/device-service";
+import type { WorkflowService } from "@device-agent/persistence/workflow-service";
 import { getAgentToolDescriptor } from "@device-agent/shared/agent-tool-descriptor";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Type } from "@sinclair/typebox";
+import type { TimerManager } from "../automation/timers/timer-manager";
 import type { CommandDispatcher } from "../devices/command-dispatcher";
 import { scopedDeviceTools } from "../tools/device-tools";
+import { createMemoryTools } from "../tools/memory-tools";
+import { createSkillTool } from "../tools/skill-tool";
+import { createTimerTools } from "../tools/timer-tools";
+import type { AgentToolsDeps as ToolProviderDeps } from "../tools/tool-provider";
+import { createWorkflowTools } from "../tools/workflow-tools";
+import { createWorkspaceTools } from "../tools/workspace-tools";
 import type { Logger } from "../utils/logger";
 import {
   gatewayAllows,
@@ -26,6 +35,8 @@ import {
   type ToolScope,
   toolAllowed,
 } from "./capability-policy";
+import type { SkillCatalog } from "./skills/index";
+import type { ApprovalHandler } from "./tool-approval";
 
 /** 工具名常量：mock 模型、系统提示词、测试断言都引用这里，避免三处写死字符串。 */
 export const LIST_DEVICES_TOOL = "list_devices";
@@ -60,6 +71,20 @@ export interface AgentToolsDeps {
   scope?: ToolScope;
   dispatcher?: CommandDispatcher;
   logger: Logger;
+  /**
+   * 以下为 M5–M8 工具组的可选依赖。**缺什么就不装配哪一组**，
+   * 而不是装配一个"调用必失败"的空壳——否则模型会看到一批假装存在的工具。
+   */
+  database?: DatabaseHandle;
+  sessionId?: string;
+  skills?: SkillCatalog;
+  allowedSkillNames?: readonly string[];
+  timerManager?: TimerManager;
+  workspaceRoot?: string;
+  workflows?: WorkflowService;
+  requestApproval?: ApprovalHandler;
+  preauthorizedTools?: readonly string[];
+  finalToolNames?: () => readonly string[];
 }
 
 /**
@@ -125,11 +150,81 @@ export function createAgentTools(deps: AgentToolsDeps): AgentTool[] {
 
   if (deps.scope?.productId && !deps.service.getProduct(deps.scope.productId))
     return gatewayAllows(deps.allowedTools, LIST_DEVICES_TOOL) ? [listDevices] : [];
-  return [listDevices, ...scopedDeviceTools(deps)].filter(
+  const base = [listDevices, ...scopedDeviceTools(deps)].filter(
     (tool) =>
       gatewayAllows(deps.allowedTools, tool.name) &&
       (!deps.scope?.productId || toolAllowed(deps.service, deps.scope.productId, tool.name)),
   );
+  return [...base, ...extendedTools(deps)].filter((tool) =>
+    gatewayAllows(deps.allowedTools, tool.name),
+  );
+}
+
+/**
+ * M5–M8 的工具组：记忆 / 工作区 / 技能 / 定时 / 工作流。
+ *
+ * 每组只在**依赖齐备**时装配。缺依赖时宁可少一个工具，
+ * 也不要给模型一个"看起来能调、一调就报没有通道"的壳子。
+ */
+function extendedTools(deps: AgentToolsDeps): AgentTool[] {
+  const tools: AgentTool[] = [];
+
+  // 记忆 + 工作区：两者都要直连 SQLite（memory_items 没有 DeviceService 门面）
+  if (deps.database && deps.workspaceRoot && deps.sessionId) {
+    const providerDeps: ToolProviderDeps = {
+      service: deps.service,
+      database: deps.database,
+      logger: deps.logger,
+      sessionId: deps.sessionId,
+      scope: deps.scope ?? {},
+      workspaceRoot: deps.workspaceRoot,
+      ...(deps.dispatcher ? { dispatcher: deps.dispatcher } : {}),
+      ...(deps.requestApproval ? { requestApproval: deps.requestApproval } : {}),
+      ...(deps.preauthorizedTools ? { preauthorizedTools: deps.preauthorizedTools } : {}),
+      ...(deps.skills ? { skills: deps.skills } : {}),
+      ...(deps.allowedSkillNames ? { allowedSkillNames: deps.allowedSkillNames } : {}),
+      ...(deps.timerManager ? { timerManager: deps.timerManager } : {}),
+      ...(deps.finalToolNames ? { finalToolNames: deps.finalToolNames } : {}),
+    };
+    tools.push(...createMemoryTools(providerDeps), ...createWorkspaceTools(providerDeps));
+  }
+
+  if (deps.skills) {
+    tools.push(
+      createSkillTool({
+        skills: deps.skills,
+        ...(deps.allowedSkillNames ? { allowedSkillNames: deps.allowedSkillNames } : {}),
+        logger: deps.logger,
+      }),
+    );
+  }
+
+  if (deps.timerManager && deps.sessionId) {
+    tools.push(
+      ...createTimerTools({
+        manager: deps.timerManager,
+        sessionId: deps.sessionId,
+        ...(deps.scope?.productId ? { productId: deps.scope.productId } : {}),
+        ...(deps.scope?.deviceId ? { deviceId: deps.scope.deviceId } : {}),
+        toolNames: deps.finalToolNames ?? (() => toolNamesOf(tools)),
+        ...(deps.allowedSkillNames ? { skillNames: () => deps.allowedSkillNames } : {}),
+        logger: deps.logger,
+      }),
+    );
+  }
+
+  if (deps.workflows) {
+    tools.push(
+      ...createWorkflowTools({
+        service: deps.service,
+        logger: deps.logger,
+        workflows: deps.workflows,
+        ...(deps.scope ? { scope: deps.scope } : {}),
+      }),
+    );
+  }
+
+  return tools;
 }
 
 /** 当前工具名列表（系统提示词与工具签名都用它，顺序稳定）。 */
