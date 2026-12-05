@@ -1,6 +1,6 @@
 # AGENTS.md
 
-边缘计算课程大作业仓库。**方向（2026-11-23 用户确认）：以老师下发的《Device-Agent 开发指南》为准，用 TypeScript/Bun 还原 device-agent 0.5.1，截止 2026-12-05。**
+边缘计算课程大作业仓库。**方向（2026-11-23 用户确认）：以老师下发的《Device-Agent 开发指南》为准，用 TypeScript/Bun 还原 device-agent 0.5.1。截止日已延至 2026-12-07。**
 仓库内旧 EdgeGuard 方案（Python 边缘故障关联 Agent）已降级为历史参考，**勿继续施工**。
 
 ## 必读：老师指南（本机路径，勿提交到公开仓库）
@@ -16,17 +16,34 @@
 - 目录约定（指南 README §6）：`apps/agent-gateway/`（唯一可执行应用）+ `packages/{shared,persistence,iot-platform,prompts,skitter}` + `web/`；运行态 `.device_agent/`（config.json / device_agent.sqlite / logs）不提交
 - MQTT broker：EMQX 5.x 或 Mosquitto（M3/LU-04 起需要）；**本机用真实 mosquitto 2.1.4，项目托管在 1884**（1883 被安装器服务占用，停止需管理员，故避开）
 
-## 进度（截至 2026-11-28）
-代码位于 `device-agent/`，已按里程碑推进：
+## 进度（截至 2026-12-05，`main` = `94b2210`）
+代码位于 `device-agent/`。**注意本仓库有两条并行开发线，当前主线是在对方那条线上补齐的**：
+
+> 2026-12-03 另一条线推了 `f4091f1` / `e35b8ec`（scoped device tools + TLS + SDK 打包校验 + `docs/答辩与验收.md`、`docs/课程覆盖矩阵.md`、`tests/e2e.sh`）。
+> 我方原线在 `feat/m5-m8`（`25c93cc`，96 文件，513 测试）。经用户决定：**以 `e35b8ec` 为准，只把对方没有的模块移植上去**。
+> 移植结果见 `94b2210`（80 文件，+19762/−72）。
+
+已完成里程碑（M0–M8）：
 - **M0 / LU-01 骨架** ✅ 10 域配置（`.strict()` 拒未知域）、JSONL 日志 ≤8KB、`/livez` + `/readyz` 语义分离、默认只监听 127.0.0.1、CLI 分派
 - **M1 / LU-02 契约层** ✅ DeviceSpec（7 类型/3 事件类型/telemetry 兼容）、spec→TypeBox、10 个 MQTT 主题模板、工具描述符、会话 ID 校验
 - **M2 / LU-03 持久化** ✅ 24 张表 Drizzle schema + drizzle-kit 迁移 + `DeviceService` 门面（幂等注册、游标分页、命令台账四态、事务级联删除）
 - **M3 / LU-04 设备闭环** ✅ 真实 mosquitto(1884) + MQTT 入口 + 命令台账回填 + 本地模拟器；`bun run e2e:m3` 十项断言全 PASS
-- **M4 / LU-05 Agent 单轮** ✅ `POST /api/chat` SSE 流式；用 pi-agent-core 的 `Agent` 类（**无手写循环**）；mock StreamFn 可一行配置换真模型；会话落 `pi-sessions/<id>.jsonl` 可续聊
-- 质量门：`bun test` 123 pass / 0 fail；`tsc --noEmit` 0 error；`biome check` 0 error
-- 一键演示：`bun run demo`（自启 broker + 网关 + 模拟器，打印 curl 命令，Ctrl+C 按序关闭）
-- 验收脚本：`bun run e2e:m3`（设备闭环）、`bun run verify:m4`（SSE 15 项断言，不依赖 broker）
-- 下一步：**M5 / LU-06 工具系统**（use_command 全链路 + capability-policy 越权 403）
+- **M4 / LU-05 Agent 单轮** ✅ `POST /api/chat` SSE 流式；用 pi-agent-core 的 `Agent` 类（**无手写循环**）；mock StreamFn 一行配置换真模型；会话落 `pi-sessions/<id>.jsonl`
+- **M5 / LU-06 工具系统** ✅ 设备工具（对方实现，scoped `deviceId` Literal）+ 记忆 4 + 工作区 4 + 工作流 4 + 定时 4 + 技能 1；按作用域动态装配，`/api/tool-catalog` 实测 18 个；产品白名单/语音/定时快照三道裁剪；`use_command` 全链路
+- **M6 / LU-07 REST** ✅ 产品/设备/事件/标签/命令/运维 + 工作流/定时端点；405 + `Allow` 头；`/api/config` 递归脱敏；优雅关闭（drain → 等空闲 → 逐层关闭）
+- **M7 / LU-09 工作流** ✅ 5 触发器 / 8 操作符 / 7 动作 / 6 节点；六条图校验；去重键；防自激三道防线；陈旧 running 启动收敛
+- **M8 / LU-10 定时 + 技能** ✅ 自写 5 字段 cron（含时区、DST 多候选）+ 3 种调度类型 + 调度器（单轮 20 / 并发 8 / misfire）+ 策略快照；`SKILL.md` 校验、路径逃逸拒绝、`use_skill`
+
+质量门（2026-12-05 实测）：
+- `bun test` **429 pass / 0 fail**（29 文件）
+- `bun run typecheck` **0 error**
+- `bun run lint` ⚠️ **当前 exit 1**，原因是 `biome.json` 的 `$schema` 写着 2.0.0 而 CLI 是 2.4.5（配置版本不匹配），**不是代码问题**；代码层面的 fixable 提示只有 `useTemplate` / 未使用 import
+- 回归脚本：`bun run db:check` OK、`bun run e2e:m3` OK、`bun run verify:m4` OK、`bun run verify:merge` 18 项 OK
+
+尚未完成（如实记录）：
+- **M9 / LU-12 控制台**：未做，`web/` 仍为空
+- **课程交付物**：报告（docx/pdf）、答辩 PPT、现场演示话术脚本 —— 均未产出；`device-agent/scripts/demo.ts` 只是可跑的演示程序，不是话术
+- `/api/tool-catalog` 只列真实装配的 18 个，不是描述符表全量（刻意如此：目录必须与实际可用性一致）
 
 ## 硬性规则（评分红线，违反即扣分）
 - **L1 契约一致**（占 20%）：接口路径、工具名、配置项必须与原系统相同；端口 3000 默认只监听 127.0.0.1（写死 0.0.0.0 是安全事故）；`/livez` 不查库、`/readyz` 语义分离
@@ -37,18 +54,21 @@
 - 工具数量动态（无设备 22 基线 → 带 DeviceSpec 25 → 叠加扩展），禁止写死数量断言
 - 配置校验失败要列出字段路径；恢复出来的原工程源码不要全量 format（行号漂移）
 
-## 12 天冲刺路线（11.24–12.05，按指南 §6.2 裁剪逻辑压缩，保主干 100%）
-- **11.24** LU-00 基线（装 Bun、跑原版 exe、抄 config.json、画消息流程图）+ LU-01 骨架（配置校验/JSONL logger/健康检查/CLI）
-- **11.25–11.26** LU-02 契约层（zod DeviceSpec → 工具 schema 派生、mqtt-topics 模板渲染，`bun test packages/shared` 全绿）
-- **11.27–11.28** LU-03 持久化（5 核心表 → 22 张，WAL + 幂等三件套 + DeviceService 门面）
-- **11.29–11.30** LU-04 设备闭环（default provider + 本地模拟器 + 命令台账 + MQTT ingress，降级不阻塞）
-- **12.01** LU-05 Agent 单轮（假模型可跑，SSE `/api/chat`，会话 JSONL + 续聊）
-- **12.02** LU-06 工具系统（use_command 全链路 + capability-policy 越权 403）
-- **12.03** LU-07 HTTP REST（路由 byMethod/prefixHttpRoutes、405+Allow、优雅关闭顺序）
-- **12.04** LU-16 e2e.sh 8 场景 + 答辩材料（架构图 / 需求覆盖矩阵三态 / 已知妥协清单）
-- **12.05** 交付缓冲补漏
-- 降级为设计文档（不实现）：LU-08 语音/视觉/A2A、LU-09 工作流引擎、LU-10 技能记忆、LU-11(B)、LU-12 控制台、LU-13 仅 bun build、LU-15(C)
-- ⚠️ 标准工时 122h vs 实际 ~12 天：单元超期立即砍到"验收命令能跑"的最小实现；契约先定死、状态落库、异常分支必写（指南 §7 三件事）
+## 实际进度（原「12 天冲刺路线」已作废，保留结论）
+
+原计划是 11.24–12.05 按 M0→M9 线性推进。实际走法被两条并行开发线改变了：
+
+- **11.24–11.28**：M0–M4 落地（骨架 → 契约 → 24 表持久化 → 真实 MQTT 设备闭环 → Agent 单轮 SSE），`bun test` 到 123 pass
+- **11.29–12.02**：M5–M8 在我方 `feat/m5-m8` 线上完成（17 工具 / 完整 REST / 工作流引擎 / 定时+技能），513 pass
+- **12.03**：另一条线推 `e35b8ec`（scoped device tools + TLS + SDK 打包 + 答辩文档 + `tests/e2e.sh`）
+- **12.05**：用户裁决「以 `e35b8ec` 为准，只补它没有的」，移植得到 `94b2210`（429 pass，main）
+
+**剩余项（截止 12-07）**：
+1. **M9 / LU-12 控制台**（`web/` 为空）—— 若时间不够，按裁剪方案只做设计说明
+2. **课程交付物**：报告 docx、答辩 PPT、现场演示话术 —— 优先级最高，代码已可交付
+3. `biome.json` 的 `$schema` 版本对齐（2.0.0 → 2.4.5），让 `bun run lint` 恢复 exit 0
+
+原裁剪原则仍适用：单元超期立即砍到"验收命令能跑"的最小实现；契约先定死、状态落库、异常分支必写（指南 §7 三件事）。
 
 ## 遗留内容（EdgeGuard，已归档勿续写）
 - 文档：`01-大作业需求文档.md`（自拟 SRS v1.1）、`02-大作业类型推荐.md`、`03-开发迭代方案.md`（I0~I10 已作废）、`多边缘节点协同...全解析.md`
@@ -73,6 +93,17 @@
   表现为 `Cannot find module '@device-agent/shared/xxx'`（tsconfig paths 只在部分场景兜住）
 - **`strict:false` 下布尔字面量判别式不窄化**：`ok: true | false` 的联合用 `if (!r.ok)` 收不窄，
   解析结果一律用「带可选字段的单一结构」而非 discriminated union
+- **`git show <rev>:path` 在 PowerShell 下会按 ANSI 解码 UTF-8**，中文注释与引号全部变成乱码（实测 `鏃㈡湁鐨?`）。
+  移植文件必须用 `git archive <rev> <path> | tar -x` 或 `git checkout <rev> -- <path>` 直接落字节，**不要用 `git show` 重定向写文件**
+- **`sdk-toolkit`（对方实现）依赖 `fflate@0.8.2`**：若 `node_modules` 停留在早期 commit 的状态，
+  `bun run typecheck` 会报 `Cannot find module 'fflate'`。换基线后必须先 `bun install`
+- **审计别人的提交必须在干净 worktree 里做**：`git worktree add --detach <tmp> <rev>`。
+  在主工作区直接跑测试会测到自己未提交的改动（实测因此误判对方"typecheck 挂了"）
+- **PowerShell 读 UTF-8 文件必须显式 `-Encoding utf8`**，否则默认按 ANSI 解码，看到的乱码是假象而非文件损坏
 
-## Git
+## Git 与协作
 - 远程 `origin` = github.com/cheng200606/edge-nano-agent，主分支 `main`，conventional commits 直接提交 main
+- **`main` 可能被另一条开发线推新提交**：每次推送前必须先 `git fetch origin`；若 `HEAD..origin/main` 非空，
+  先 `git rebase origin/main` 再推
+- **绝不 force push**。分叉时宁可另开分支（如 `feat/m5-m8`）保存工作，也不要覆盖对方提交
+- 自己的实验性工作线要推命名的远程分支做存档，别只留本地

@@ -36,11 +36,14 @@ bun run verify:m4     # 15 项断言，不依赖 broker
 | M2 持久化 | LU-03 | ✅ | **24 张表** Drizzle schema + drizzle-kit 迁移 + `DeviceService` 门面 |
 | M3 设备闭环 | LU-04 | ✅ | 真实 mosquitto + MQTT 入口 + 命令台账四态 + 本地模拟器 |
 | M4 Agent 单轮 | LU-05 | ✅ | `POST /api/chat` SSE、pi-agent-core 的 `Agent` 类、mock↔真模型一行配置切换 |
-| M5 工具系统 | LU-06 | ⏳ | 下一步 |
-| M6 通道与 API | LU-07 | ⏳ | |
-| M7 工作流 | LU-09 | ⏳ | 降级为设计文档 |
-| M8 定时 + 技能 | LU-10 | ⏳ | 降级为设计文档 |
-| M9 控制台 + 发布 | LU-12 / LU-13 | ⏳ | 仅 `bun build` |
+| M5 工具系统 | LU-06 | ✅ | 设备（scoped）+ 记忆 4 + 工作区 4 + 工作流 4 + 定时 4 + 技能 1；按作用域装配，`/api/tool-catalog` 实测 18 |
+| M6 通道与 API | LU-07 | ✅ | 产品/设备/事件/命令 + 工作流/定时 REST；405+`Allow`；配置脱敏；优雅关闭 |
+| M7 工作流 | LU-09 | ✅ | 5 触发器 / 8 操作符 / 7 动作 / 6 节点；六条图校验；去重 + 防自激 |
+| M8 定时 + 技能 | LU-10 | ✅ | 自写 5 字段 cron（时区/DST）+ 调度器 + 策略快照；`SKILL.md` 校验 + `use_skill` |
+| M9 控制台 + 发布 | LU-12 / LU-13 | 🔶 | 打包可执行与迁移已验；**Web 控制台未做** |
+
+> **开发线说明**：本仓库在 2026-12-03 出现了第二条开发线（`e35b8ec`，scoped device tools + TLS + SDK 打包 + 答辩文档）。
+> 当前 `main` 是「以该线为基线、补齐 M5–M8」的结果（`94b2210`）。我方完整版本存于分支 `feat/m5-m8`（`25c93cc`）。
 
 排期与验收口径以 [`AGENTS.md`](AGENTS.md) 为准，答辩一律用 **LU 编号**。
 
@@ -51,13 +54,17 @@ bun run verify:m4     # 15 项断言，不依赖 broker
 | 命令 | 验证什么 | 当前结果 |
 | --- | --- | --- |
 | `bun run typecheck` | tsc 类型检查 | 0 error |
-| `bun run lint` | Biome（格式化 + lint + import 排序） | 0 error |
-| `bun test` | 单元测试 + 集成测试 | **123 pass / 0 fail** |
+| `bun run lint` | Biome（格式化 + lint + import 排序） | ⚠️ **exit 1**：`biome.json` 的 `$schema` 2.0.0 与 CLI 2.4.5 不匹配（配置问题，非代码问题） |
+| `bun test` | 单元测试 + 集成测试 | **429 pass / 0 fail**（29 文件） |
 | `bun run db:check` | 起临时库跑完迁移，核对表数与 PRAGMA | 24 表 / WAL / FK on |
-| `bun run e2e:m3` | 真实 broker 上的设备闭环（10 项断言） | 全 PASS |
-| `bun run verify:m4` | SSE 端到端（15 项断言，不依赖 broker） | 全 PASS |
+| `bun run e2e:m3` | 真实 broker 上的设备闭环 | 全 PASS |
+| `bun run verify:m4` | SSE 端到端（不依赖 broker） | 全 PASS |
+| `bun run verify:merge` | 合并探活：既有路由与新增路由共存 | 18 项全 PASS |
+| `bun run verify:transport` | HTTP/TLS、防误降级、请求 ID 与超时强制关闭 | 可用 |
 | `bun run demo` | 答辩现场演示 | 可用 |
 | `bun run build` | 编译单文件可执行 + 发行拷 drizzle | `dist/device-agent.exe` 111 MB，实测可启动 |
+
+> `bun run lint` 的 exit 1 只需把 `biome.json` 的 `$schema` 改为 `https://biomejs.dev/schemas/2.4.5/schema.json` 即可恢复；代码层面没有 error，只有 `useTemplate` / 未使用 import 这类可自动修复的提示。
 
 ---
 
@@ -67,11 +74,13 @@ bun run verify:m4     # 15 项断言，不依赖 broker
 edge-nano-agent/
 ├─ AGENTS.md                    项目规约、进度、环境事实、踩过的坑（改代码前先读）
 ├─ device-agent/                ★ 本次实现（独立 Bun workspace）
-│  ├─ apps/agent-gateway/       唯一可执行应用
+│  ├─ apps/agent-gateway/       唯一可执行应用（agent / tools / automation / http-api）
 │  ├─ packages/                 shared / persistence / iot-platform / prompts / skitter
-│  ├─ config/                   mosquitto.conf
+│  ├─ config/                   mosquitto.conf + config.schema.json
 │  ├─ drizzle/                  drizzle-kit 生成的迁移
-│  ├─ scripts/                  demo / e2e / verify / broker / db 自检
+│  ├─ docs/                     答辩与验收、课程覆盖矩阵
+│  ├─ tests/e2e.sh              六场景 + 两走查统一入口
+│  ├─ scripts/                  demo / e2e / verify / merge-probe / build / broker / db 自检
 │  └─ README.md                 实现细节与已知偏差
 └─ （归档）EdgeGuard 旧方案      01-*.md / 02-*.md / 03-*.md / services/ / docker/ 等
 ```

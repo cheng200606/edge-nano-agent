@@ -75,6 +75,11 @@ curl -N -X POST localhost:3000/api/chat \
 | `bun run build` | 编译单文件可执行：`dist/device-agent.exe`（含 drizzle 副本） |
 | `bun run e2e:m3` | 真实 broker 上的设备、工具和回执闭环（broker 没起会自启） |
 | `bun run verify:m4` | SSE、会话与优雅关闭验收（不依赖 broker） |
+| `bun run verify:merge` | 合并探活：既有路由与新增路由共存（18 项断言） |
+| `bun run verify:transport` | HTTP/TLS、防误降级、请求 ID 与超时强制关闭 |
+| `bun run verify:package` | 独立目录运行打包产物与迁移 |
+| `bun run verify:sdk` | 用打出的网关实际运行 SDK 客户端 |
+| `bash tests/e2e.sh` | 六个运行场景 + 两项设计走查的统一入口 |
 | `bun run mqtt:start` / `stop` / `status` | 项目托管 mosquitto |
 
 ---
@@ -227,7 +232,62 @@ mock 从 system prompt 读产品作用域 → 发起 `list_devices` → 工具�
 
 ---
 
-## 7. 与指南的已知偏差（答辩要能解释）
+## 7. 已完成：M5–M8（在对方基线之上补齐）
+
+> 本节四个里程碑是**移植到另一条开发线（`e35b8ec`）之上**的成果。设备工具沿用对方的 scoped 实现
+> （`deviceId` 收窄为 `Type.Literal`），我们只补它没有的模块。
+
+### M5 / LU-06 工具系统
+
+| 组 | 工具 | 装配条件 |
+| --- | --- | --- |
+| 设备 | `device-tools.ts`（对方实现） | 需要产品作用域 |
+| 记忆 | `remember_memory` / `search_memory` / `list_memories` / `forget_memory` | 始终 |
+| 工作区 | `read_file` / `write_file` / `list_directory` / `execute_command` | 始终；写/执行需审批 |
+| 工作流 | `save_workflow` / `list_workflows` / `set_workflow_enabled` / `delete_workflow` | 工作流运行时存在 |
+| 定时 | `schedule_task` / `list_scheduled_tasks` / `update_scheduled_task` / `cancel_scheduled_task` | 定时器存在 |
+| 技能 | `use_skill` | `.agents/skills` 加载成功 |
+
+**装配是五层叠加**：静态组 → 动态扩展（接口位）→ 能力白名单（`metadata.agentCapabilities.toolNames`）→
+场景裁剪（语音 / 定时策略快照）→ 冲突校验（重名抛错，不静默覆盖）。
+**工具数量动态**：`/api/tool-catalog` 实测 **18** 个；无作用域时更少，取决于产品声明的 commands。
+目录按"真实装配结果"枚举，刻意不等于描述符表全量——目录必须与实际可用性一致。
+
+### M6 / LU-07 REST
+
+- 产品 / 版本 / 设备 / 事件（`beforeId` 游标）/ 标签 / 命令 / 运维 + 工作流 / 定时端点
+- **405 + `Allow` 头**：路径匹配但方法不对时返回 405，`Allow` 列出已注册方法
+- **`/api/config` 递归脱敏**：键名匹配 `api|password|secret|token|...` 的值替换为 `***`，空串保持空串（区分"没配"与"配了打码"）
+- **优雅关闭**：停止接收新请求 → 等在飞回合（有上限）→ 关事件桥 → 关定时 → 关 HTTP → 关 MQTT → 关 DB
+
+### M7 / LU-09 工作流
+
+5 种触发器（`telemetry` / `device_event` / `device_online|offline` / `command_result`）+ 手动触发；
+8 个条件操作符（类型不匹配一律 false）；7 种动作；6 种图节点（`switch` 支持 `firstMatch`/`allMatches`，`join` 支持 `all`/`any`）。
+
+- **六条图校验**：保留 id、重复 id、触发器出边、边端点存在、`sourcePort` 合法性、无环（错误带 JSON 路径与 nodeId）
+- **去重**：`sha256(ruleId|eventId)` + 唯一索引抢占，TTL 24h
+- **防自激三道防线**：`source=workflow` 且 `workflowId===rule.id` 永远跳过；其它工作流事件默认忽略；同规则同设备最小间隔
+- **进程重启**：启动时把陈旧 `running` 收敛为 `failed`（`WORKFLOW_RUN_INTERRUPTED`），不留永远 running 的记录
+
+### M8 / LU-10 定时与技能
+
+- **自写 5 字段 cron**（不引第三方库）：`*` / `n` / `a-b` / `*/n` / `a-b/n` / 逗号列表；日与周的 OR 语义；时区墙钟数学；DST 回拨取首个候选、跳过则顺延；永不匹配的表达式创建期报错而不是死循环
+- **调度器**：单轮最多唤醒 20 个、并发 8、5s 重查；条件更新抢占用 `status='active' AND next_run_at<=now`；misfire 支持 `skip` / `run_once` / `catch_up`（上限 3）
+- **执行**：独立会话 `cron:<timerId>:<runId>` + 创建时冻结的**策略快照**（防止"创建时只能查设备、执行时却能下命令"）；指数退避重试上限 3 次；`once` 成功后转 `completed`
+- **技能**：`SKILL.md` 的 front matter 校验（name 与目录一致、重名、缺字段直接启动失败并指出文件）；系统提示词只注入 `name + description`，全文按需 `use_skill`；`base: skill:<name>` 的相对路径逃逸被拒
+
+### 合并带来的 3 处行为取舍（如实记录）
+
+1. **重叠路径以既有实现为准**：`/api/products/.../commands`、`.../tags` 走对方更严格的逻辑（等 MQTT 回执、跨设备 403）
+2. **非法路径参数返回 404 而不是 400**：对方的 `prefixHttpRoutes` 用 `^[A-Za-z0-9_-]+$` 白名单过滤，`%2F`、`..` 根本进不到 handler
+3. **405 响应体用对方的形状** `{code, message}` + `Allow` 头，不再带 `details.allow`
+
+测试基线因此从移植前的 513 降到 **429**：部分用例被对方的等价（且更严格）用例替代，功能未减少。
+
+---
+
+## 8. 与指南的已知偏差（答辩要能解释）
 
 1. **zod v4 而非 v3**
    v4 的 `.default(value)` **不会**把默认值再送进 schema 解析，导致嵌套默认值失效
@@ -261,7 +321,7 @@ mock 从 system prompt 读产品作用域 → 发起 `list_devices` → 工具�
 
 ---
 
-## 8. 目录结构
+## 9. 目录结构
 
 ```
 device-agent/
@@ -281,27 +341,48 @@ device-agent/
 │  │  ├─ model.ts                mock ↔ 真模型的唯一开关点
 │  │  ├─ model-mock.ts           mock StreamFn（事件协议：text / toolcall）
 │  │  ├─ session-store.ts        pi-sessions/*.jsonl 读写
-│  │  ├─ system-prompt.ts        提示词拼装（时间 / 作用域 / 设备 / 工具清单）
-│  │  ├─ tools.ts                list_devices（TypeBox + DeviceService）
+│  │  ├─ system-prompt.ts        提示词拼装（时间 / 作用域 / 设备 / 工具清单 / 技能目录）
+│  │  ├─ tools.ts                工具装配入口（转发到 tools/ 与五层裁剪）
+│  │  ├─ capabilities.ts         五层装配
+│  │  ├─ capability-policy.ts    白名单 / 语音 / 定时快照裁剪 + 审批闸门
+│  │  ├─ skills/                 SKILL.md 解析、校验、路径安全、提示词注入
 │  │  └─ turn.ts                 用 Agent 类跑回合，事件 → AgentReplyEvent
+│  ├─ tools/
+│  │  ├─ device-tools.ts         设备工具（scoped deviceId Literal）
+│  │  ├─ memory-tools.ts         记忆 4 个
+│  │  ├─ workspace-tools.ts      工作区 4 个（路径白名单 + 审批）
+│  │  ├─ workflow-tools.ts       工作流 4 个
+│  │  ├─ timer-tools.ts          定时 4 个
+│  │  └─ skill-tool.ts           use_skill
+│  ├─ automation/
+│  │  ├─ workflow/               规则 schema、六条图校验、条件、动作、flow 执行器、runner、事件桥
+│  │  └─ timers/                 cron 解析、调度器、执行器、timer-manager、SSE 事件
+│  ├─ http-api/
+│  │  ├─ routes.ts               路由装配（复用既有 prefixHttpRoutes）
+│  │  ├─ route-table.ts          本线路由表
+│  │  ├─ products-api.ts / devices-api.ts / ops-api.ts
+│  │  ├─ workflows-api.ts / timers-api.ts
+│  │  └─ errors.ts / responses.ts / validation.ts / mask.ts / resource-lookup.ts
 │  └─ utils/logger.ts            JSONL 结构化日志
 ├─ packages/
 │  ├─ shared/src/                契约（配置 / DeviceSpec / 主题 / 工具描述符 / 会话）
-│  ├─ persistence/src/           Drizzle schema + 迁移 + DeviceService
+│  ├─ persistence/src/           Drizzle schema + 迁移 + DeviceService + workflow-service + timer-service
 │  └─ iot-platform/src/          default provider（主题与报文翻译）
 ├─ drizzle/                      drizzle-kit 生成的迁移（0000 建表、0001 幂等键）
 ├─ config/
 │  ├─ mosquitto.conf             项目托管 broker 配置（1884）
 │  └─ config.schema.json         由 zod schema 生成，随包分发（勿手改）
-├─ .agents/skills/               技能包目录（M8 实现加载器）
-├─ scripts/                      demo / e2e / verify / build / broker / db 自检 / 生成 schema
+├─ .agents/skills/               技能包（device-control / device-dashboard + README）
+├─ docs/                         答辩与验收、课程覆盖矩阵（对方线产出）
+├─ scripts/                      demo / e2e / verify / merge-probe / build / broker / db 自检 / 生成 schema
+├─ tests/e2e.sh                  六场景 + 两走查统一入口（对方线产出）
 ├─ dist/                         打包产物（gitignore）
 └─ .device_agent/                运行态（config.json 含密钥、sqlite、logs、pi-sessions）— 不要提交
 ```
 
 ---
 
-## 9. 里程碑进度
+## 10. 里程碑进度
 
 | 里程碑 | 对应单元 | 状态 |
 | --- | --- | --- |
@@ -310,13 +391,20 @@ device-agent/
 | M2 持久化（24 表） | LU-03 | ✅ |
 | M3 设备闭环 | LU-04 | ✅ |
 | M4 Agent 单轮 | LU-05 | ✅ |
-| M5 工具系统 | LU-06 | 已验模型命令、权限、遥测与四语言 SDK；通用全工具门槛未完成 |
-| M6 通道与 API | LU-07 | 已验 HTTP/SSE、TLS 与关闭；其它通道不在本轮运行范围 |
-| M7 工作流 | LU-09 | 降级为设计走查 |
-| M8 定时 + 技能 | LU-10 | 降级为设计走查 |
-| M9 控制台 + 发布 | LU-12 / LU-13 | Windows 可执行包与迁移已验；Web 控制台、计量与正式分发未实现 |
+| M5 工具系统 | LU-06 | ✅ 设备（scoped）+ 记忆 4 + 工作区 4 + 工作流 4 + 定时 4 + 技能 1；`/api/tool-catalog` 实测 18 |
+| M6 通道与 API | LU-07 | ✅ HTTP/SSE + REST + TLS + 优雅关闭；IM / A2A / 语音通道未接（设计走查） |
+| M7 工作流 | LU-09 | ✅ 5 触发器 / 8 操作符 / 7 动作 / 6 节点 + 去重 + 防自激 |
+| M8 定时 + 技能 | LU-10 | ✅ 3 种调度 + 自写 cron + 策略快照 + `SKILL.md` 校验 |
+| M9 控制台 + 发布 | LU-12 / LU-13 | 🔶 打包可执行与迁移已验；**Web 控制台未做**（`web/` 为空），计量与正式分发未实现 |
 
-## 10. 课程验收
+### 尚未产出（如实记录）
+
+- **课程报告（docx/pdf）**、**答辩 PPT**、**现场演示话术脚本** —— 均未产出。`bun run demo` 是可运行的演示程序，不是话术
+- `bun run lint` 当前 **exit 1**：`biome.json` 的 `$schema` 是 2.0.0 而 CLI 是 2.4.5，属配置版本不匹配，不是代码问题
+
+---
+
+## 11. 课程验收
 
 - `bun run verify:transport`：HTTP/TLS、防止误降级、请求 ID 与超时强制关闭。
 - `bun run build && bun run verify:package`：独立目录运行可执行文件和迁移。
