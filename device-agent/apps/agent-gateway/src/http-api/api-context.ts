@@ -32,4 +32,6 @@ export interface ApiDeps {
   skills?: SkillCatalog;
   /** 定时管理器。存在时工具目录会多出定时组 4 个工具。 */
   timerManager?: TimerManager;
+  /** 日志目录（运行态 home）。存在时工具目录会多出 `query_service_logs`。 */
+  logDir?: string;
 }

@@ -109,6 +109,11 @@ export const BUILTIN_TOOL_DESCRIPTORS: AgentToolDescriptor[] = [
       "List devices registered to the selected product.",
     ],
     ["log_event", "Log event", "Append a local device event."],
+    [
+      "query_service_logs",
+      "Query service logs",
+      "Read recent gateway log lines, optionally filtered by level or substring.",
+    ],
   ].map(([name, title, description]) => ({
     name,
     title,

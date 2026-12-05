@@ -190,6 +190,7 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
     home,
     startedAt,
     skills,
+    logDir: home,
   };
   const workflowRuntime = createWorkflowRuntime(apiDeps, {
     agentRunner: createTurnWorkflowAgentRunner(turn),
@@ -226,6 +227,8 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
     dispatcher,
     logger: log,
     allowedTools: loaded.config.permissions.tools,
+    // 与 TurnService 一致：让 `query_service_logs` 在目录里也是"真实可用"的工具
+    logDir: home,
   });
 
   // ---------------- HTTP ----------------
@@ -283,19 +286,21 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
       }
     }
     await step("draining", async () => {
-      const drained = Promise.all([server.close(), turn.drain()]);
+      // 先拒绝新请求（503 SHUTTING_DOWN），再等已进入的请求跑完
+      server.beginDrain();
+      const timeout = opts.drainTimeoutMs ?? 5000;
+      const idle = await server.waitForIdle(timeout);
+      const closing = server.close(!idle);
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const expired = new Promise<true>((resolve) => {
-          timer = setTimeout(() => resolve(true), opts.drainTimeoutMs ?? 5000);
+          timer = setTimeout(() => resolve(true), timeout);
         });
-        if (await Promise.race([drained.then(() => false), expired])) {
-          turn.dispose();
-          await server.close(true);
-        }
+        if (await Promise.race([turn.drain().then(() => false), expired])) turn.dispose();
       } finally {
         clearTimeout(timer);
         turn.dispose();
+        await closing;
       }
     });
     if (simulator) await step("closing simulator", () => simulator.stop());

@@ -173,6 +173,8 @@ export class TurnService {
   private readonly skills?: SkillCatalog;
   private timerManager?: TimerManager;
   private readonly workspaceRoot?: string;
+  /** 运行态根目录：`query_service_logs` 从这里读 `logs/*.log` */
+  private readonly home: string;
   private workflows?: WorkflowService;
   private readonly requestApprovalHandler?: ApprovalHandler;
   private readonly preauthorizedTools?: readonly string[];
@@ -197,6 +199,7 @@ export class TurnService {
     this.skills = options.skills;
     this.timerManager = options.timerManager;
     this.workspaceRoot = options.workspaceRoot;
+    this.home = options.home;
     this.workflows = options.workflows;
     this.requestApprovalHandler = options.requestApproval;
     this.preauthorizedTools = options.preauthorizedTools;
@@ -305,6 +308,7 @@ export class TurnService {
       preauthorizedTools: this.preauthorizedTools,
       // 定时工具建任务时要把"本回合真实可用的工具"冻结成快照，此时列表还没算完
       finalToolNames: () => toolNamesOf(tools),
+      logDir: this.home,
     });
     const toolNames = toolNamesOf(tools);
     const scope = this.collectScope(request.productId);

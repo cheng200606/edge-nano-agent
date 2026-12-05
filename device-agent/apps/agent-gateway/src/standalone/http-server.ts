@@ -17,6 +17,12 @@ import { type HttpSecurity, resolveHttpSecurity } from "./http-security";
 export interface HttpServerHandle {
   url: string;
   port: number;
+  /** 进入 drain：新请求一律 503 SHUTTING_DOWN，/livez 仍 200 */
+  beginDrain(): void;
+  isDraining(): boolean;
+  pendingRequests(): number;
+  /** 等正在处理的请求结束；超时返回 false */
+  waitForIdle(timeoutMs?: number): Promise<boolean>;
   close(force?: boolean): Promise<void>;
 }
 
@@ -57,6 +63,14 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
   const startedAt = Date.now();
   const version = opts.version ?? "0.5.1";
   const { hostname, token, tls } = opts.security ?? resolveHttpSecurity(opts);
+  let draining = false;
+  let inflight = 0;
+  const idleWaiters = new Set<() => void>();
+  const settleIdle = () => {
+    if (inflight !== 0) return;
+    for (const resolve of idleWaiters) resolve();
+    idleWaiters.clear();
+  };
   const route = async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
 
@@ -82,8 +96,17 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
       return Response.json({ status: "ok", uptimeMs: Date.now() - startedAt, version });
     }
 
-    // readiness：依赖未就绪返回 503
+    // readiness：依赖未就绪或正在关闭都返回 503
     if (url.pathname === "/readyz") {
+      if (draining)
+        return Response.json(
+          {
+            ready: false,
+            draining: true,
+            checks: { gateway: { ready: false, status: "draining" } },
+          },
+          { status: 503 },
+        );
       const r = opts.health.readiness();
       return Response.json({ ready: r.ready, checks: r.checks }, { status: r.ready ? 200 : 503 });
     }
@@ -125,11 +148,29 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
     tls,
     async fetch(req: Request): Promise<Response> {
       const requestId = crypto.randomUUID();
+      const path = new URL(req.url).pathname;
+      // drain 期间只保留 liveness：其余一律 503，带 Retry-After 让客户端稍后重试
+      if (draining && path !== "/livez")
+        return new Response(
+          JSON.stringify({ code: "SHUTTING_DOWN", message: "Gateway is shutting down." }),
+          {
+            status: 503,
+            headers: {
+              "content-type": "application/json",
+              "retry-after": "1",
+              "x-request-id": requestId,
+            },
+          },
+        );
+      inflight++;
       let response: Response;
       try {
         response = await route(req);
       } catch {
         response = errorBody("INTERNAL_ERROR", "Request could not be completed.");
+      } finally {
+        inflight--;
+        settleIdle();
       }
       const headers = new Headers(response.headers);
       headers.set("x-request-id", requestId);
@@ -144,6 +185,29 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
   return {
     url: `${tls ? "https" : "http"}://${hostname.includes(":") ? `[${hostname}]` : hostname}:${server.port}`,
     port: server.port,
+    beginDrain() {
+      draining = true;
+    },
+    isDraining() {
+      return draining;
+    },
+    pendingRequests() {
+      return inflight;
+    },
+    waitForIdle(timeoutMs = 5000) {
+      if (inflight === 0) return Promise.resolve(true);
+      return new Promise<boolean>((resolve) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const done = (idle: boolean) => {
+          idleWaiters.delete(onIdle);
+          if (timer) clearTimeout(timer);
+          resolve(idle);
+        };
+        const onIdle = () => done(true);
+        idleWaiters.add(onIdle);
+        timer = setTimeout(() => done(false), timeoutMs);
+      });
+    },
     async close(force = false) {
       await server.stop(force);
     },

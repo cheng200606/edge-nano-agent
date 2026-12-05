@@ -22,6 +22,7 @@ import type { TimerManager } from "../automation/timers/timer-manager";
 import type { CommandDispatcher } from "../devices/command-dispatcher";
 import { scopedDeviceTools } from "../tools/device-tools";
 import { createMemoryTools } from "../tools/memory-tools";
+import { createServiceLogTools } from "../tools/service-log-tools";
 import { createSkillTool } from "../tools/skill-tool";
 import { createTimerTools } from "../tools/timer-tools";
 import type { AgentToolsDeps as ToolProviderDeps } from "../tools/tool-provider";
@@ -85,6 +86,8 @@ export interface AgentToolsDeps {
   requestApproval?: ApprovalHandler;
   preauthorizedTools?: readonly string[];
   finalToolNames?: () => readonly string[];
+  /** 运行态根目录：存在时装配 `query_service_logs`，读 `<logDir>/logs/*.log` */
+  logDir?: string;
 }
 
 /**
@@ -220,6 +223,18 @@ function extendedTools(deps: AgentToolsDeps): AgentTool[] {
         logger: deps.logger,
         workflows: deps.workflows,
         ...(deps.scope ? { scope: deps.scope } : {}),
+      }),
+    );
+  }
+
+  // 服务日志：只有知道日志目录时才装配（缺目录不造空壳）
+  if (deps.logDir) {
+    tools.push(
+      ...createServiceLogTools({
+        service: deps.service,
+        scope: deps.scope ?? {},
+        logDir: deps.logDir,
+        ...(deps.allowedTools ? { allowedTools: deps.allowedTools } : {}),
       }),
     );
   }

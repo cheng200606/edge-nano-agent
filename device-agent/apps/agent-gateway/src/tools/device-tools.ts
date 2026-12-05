@@ -13,6 +13,19 @@ function result<T>(details: T) {
   return { details, content: [{ type: "text" as const, text: JSON.stringify(details) }] };
 }
 
+/** 设备回执超过 1 KB 时只留预览，避免原始报文挤占模型上下文 */
+export function summarizeResponse(response: unknown): unknown {
+  if (response === undefined || response === null) return response;
+  let text: string;
+  try {
+    text = JSON.stringify(response);
+  } catch {
+    return "[unserializable]";
+  }
+  if (text.length <= 1024) return response;
+  return { truncated: true, preview: text.slice(0, 512) };
+}
+
 export function scopedDeviceTools(deps: AgentToolsDeps): AgentTool[] {
   const { service, dispatcher, scope = {} } = deps;
   const productId = scope.productId;
@@ -179,7 +192,7 @@ export function scopedDeviceTools(deps: AgentToolsDeps): AgentTool[] {
       ...target,
       id: commandNameSchema(spec.commands),
       input: Type.Record(Type.String(), Type.Unknown()),
-      timeoutMs: Type.Optional(Type.Integer({ minimum: 1, maximum: 60000 })),
+      timeoutMs: Type.Optional(Type.Integer({ minimum: 1, maximum: 120000 })),
     },
     strict,
   );
@@ -236,7 +249,8 @@ export function scopedDeviceTools(deps: AgentToolsDeps): AgentTool[] {
               ok: ledger.status === "completed",
               status: ledger.status,
               requestId: commandId,
-              response: ledger.response,
+              // 设备回执可能几 KB：原样塞进上下文会挤掉真正的对话内容，这里截断
+              response: summarizeResponse(ledger.response),
               error: ledger.errorCode,
             });
           await delay(50);
