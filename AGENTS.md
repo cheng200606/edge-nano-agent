@@ -106,3 +106,5 @@
   先 `git rebase origin/main` 再推
 - **绝不 force push**。分叉时宁可另开分支（如 `feat/m5-m8`）保存工作，也不要覆盖对方提交
 - 自己的实验性工作线要推命名的远程分支做存档，别只留本地
+- **提交作者使用 `berdyfay <2179044007@qq.com>`**（仓库 owner 是 `cheng200606`，本机以协作者身份推送）；
+  需在 GitHub 账号 `berdyfay` 的 Settings → Emails 里验证该邮箱，提交才会关联到该账号
