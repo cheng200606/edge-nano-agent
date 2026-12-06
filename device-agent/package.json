@@ -33,6 +33,7 @@
     "verify:sdk": "bun scripts/verify-package.ts --sdk",
     "sign:release": "bun scripts/sign-release.ts",
     "verify:release": "bun scripts/verify-release.ts",
+    "verify:real-model": "bun scripts/verify-real-model.ts",
     "demo": "bun scripts/demo.ts",
     "verify:merge": "bun scripts/merge-probe.ts"
   },

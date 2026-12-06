@@ -36,14 +36,14 @@ bun run verify:m4     # 16 项断言，不依赖 broker
 | --- | --- | --- | --- |
 | M0 工程骨架 | LU-00 / LU-01 | ✅ | 10 域配置（`.strict()` 拒未知域）、JSONL 日志 ≤8 KB、`/livez`+`/readyz` 语义分离 |
 | M1 契约层 | LU-02 | ✅ | DeviceSpec（7 类型/3 事件类型）、spec→TypeBox、10 个 MQTT 主题模板、工具描述符、会话 ID 校验 |
-| M2 持久化 | LU-03 | ✅ | **24 张表** Drizzle schema + drizzle-kit 迁移 + `DeviceService` 门面 |
+| M2 持久化 | LU-03 | ✅ | **25 张表**（含 LU-13 `ai_usage_records`）Drizzle schema + drizzle-kit 迁移 + `DeviceService` 门面 |
 | M3 设备闭环 | LU-04 | ✅ | 真实 mosquitto + MQTT 入口 + 命令台账四态 + 本地模拟器 |
 | M4 Agent 单轮 | LU-05 | ✅ | `POST /api/chat` SSE、pi-agent-core 的 `Agent` 类、mock↔真模型一行配置切换 |
 | M5 工具系统 | LU-06 | ✅ | 设备（scoped）+ 记忆 4 + 工作区 4 + 工作流 4 + 定时 4 + 技能 1 + 服务日志 1；按作用域装配，`/api/tool-catalog` 实测 19 |
 | M6 通道与 API | LU-07 | ✅ | 产品/设备/事件/命令 + 工作流/定时 REST；405+`Allow`；配置脱敏；优雅关闭 |
 | M7 工作流 | LU-09 | ✅ | 5 触发器 / 8 操作符 / 7 动作 / 6 节点；六条图校验；去重 + 防自激 |
 | M8 定时 + 技能 | LU-10 | ✅ | 自写 5 字段 cron（时区/DST）+ 调度器 + 策略快照；`SKILL.md` 校验 + `use_skill` |
-| M9 控制台 + 发布 | LU-12 / LU-13 | ✅ | LU-12：九路由控制台 + `console-auth`（HMAC cookie / 12h / 默认强制）+ FR-27 五类提示词任务 + 静态托管；LU-13：单文件编译与迁移已验，计量/正式分发未做 |
+| M9 控制台 + 发布 | LU-12 / LU-13 | ✅ | LU-12：九路由控制台 + `console-auth`（HMAC cookie / 12h / 默认强制）+ FR-27 五类提示词任务 + 静态托管；LU-13：计量（`ai_usage_records` + usage API）与发布清单 HMAC 签名已落地；签名复验需 `DEVICE_AGENT_RELEASE_KEY` |
 
 > **开发线说明**：本仓库在 2026-12-03 出现了第二条开发线（`e35b8ec`，scoped device tools + TLS + SDK 打包 + 答辩文档）。
 > 当前 `main` 是「以该线为基线、补齐 M5–M8」的结果（`94b2210`）。我方完整版本存于分支 `feat/m5-m8`（`25c93cc`）。
@@ -57,17 +57,19 @@ bun run verify:m4     # 16 项断言，不依赖 broker
 | 命令 | 验证什么 | 当前结果 |
 | --- | --- | --- |
 | `bun run typecheck` | tsc 类型检查 | 0 error |
-| `bun run lint` | Biome（格式化 + lint + import 排序） | ✅ **exit 0**（166 文件，1 warning / 9 infos，均非阻断） |
-| `bun test` | 单元测试 + 集成测试 | **447 pass / 0 fail**（31 文件） |
-| `bun run db:check` | 起临时库跑完迁移，核对表数与 PRAGMA | 24 表 / WAL / FK on |
+| `bun run lint` | Biome（格式化 + lint + import 排序） | ✅ **exit 0**（181 文件，0 warning / 9 infos，均非阻断） |
+| `bun test` | 单元测试 + 集成测试 | **530 pass / 0 fail**（39 文件） |
+| `bun run db:check` | 起临时库跑完迁移，核对表数与 PRAGMA | 25 表 / WAL / FK on |
 | `bun run e2e:m3` | 真实 broker 上的设备闭环 | 16 项全 PASS |
 | `bun run verify:m4` | SSE 端到端（不依赖 broker） | 16 项全 PASS |
 | `bun run verify:merge` | 合并探活：既有路由与新增路由共存 | 18 项全 PASS（含未鉴权 401） |
+| `bun run verify:real-model` | 本地假 OpenAI 服务验证 openai-completions 流式链路 | 全 PASS |
+| `bun run verify:release` | 发布清单 HMAC 签名复验 | 带同一 `DEVICE_AGENT_RELEASE_KEY` 时通过；未带且清单已签名时按预期 exit 1 |
 | `bun run verify:transport` | HTTP/TLS、cookie/Bearer 鉴权、请求 ID 与超时强制关闭 | 全 PASS（Git Bash 下跑） |
 | `bun run demo` | 答辩现场演示（含控制台登录） | 可用 |
 | `bun run build` | 编译单文件可执行 + 发行拷 drizzle | `dist/device-agent.exe` 111 MB，实测可启动 |
 
-> 2026-12-06 复跑：`bun run lint` **exit 0**（166 文件，1 warning / 9 infos）；`bun test` **447 pass / 0 fail**（31 文件）；`verify:m4` 16 项、`verify:merge` 18 项全 PASS；控制台 401→登录→200 已验。`beca801` 已把 `biome.json` 的 `$schema` 对齐到 CLI 2.4.5。
+> 2026-12-06 复跑：`bun run lint` **exit 0**（181 文件，0 warning / 9 infos）；`bun test` **530 pass / 0 fail**（39 文件）；`verify:m4` 16 项、`verify:merge` 18 项全 PASS；控制台 401→登录→200 已验。`beca801` 已把 `biome.json` 的 `$schema` 对齐到 CLI 2.4.5。
 
 ---
 

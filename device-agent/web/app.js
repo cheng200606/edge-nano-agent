@@ -2072,11 +2072,7 @@
         });
       });
     } catch (error) {
-      body.innerHTML = `${errorBox(error)}<div class="form-hint">${
-        error instanceof ApiError && error.code === "PRODUCT_VERSIONS_NOT_IMPLEMENTED"
-          ? `后端已写入 product_versions（发布时），但读取门面尚未实现；发布能力本身可用。当前版本 v${esc(product.version ?? "—")}。`
-          : "可稍后重试。"
-      }</div>`;
+      body.innerHTML = `${errorBox(error)}<div class="form-hint">可稍后重试。</div>`;
     }
   }
 

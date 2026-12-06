@@ -16,6 +16,7 @@ import { CONSOLE_ASSETS, CONSOLE_INDEX_HTML } from "../web/assets.generated";
 import { ConsoleAuth, isConsolePublicPath } from "./console-auth";
 import type { HealthRegistry } from "./health";
 import { type HttpSecurity, resolveHttpSecurity } from "./http-security";
+import { createLoginRateLimiterFromEnv, type LoginRateLimiter } from "./login-rate-limit";
 import { SsoService } from "./sso";
 
 export interface HttpServerHandle {
@@ -50,6 +51,8 @@ export interface HttpServerOptions {
   consoleAuth?: ConsoleAuth;
   /** 测试注入：跳转式 SSO；默认从环境变量读取（未配置时端点回 501） */
   sso?: SsoService;
+  /** 测试注入：登录失败限流器；默认按环境变量创建（5 次 / 60000ms） */
+  loginRateLimiter?: LoginRateLimiter;
   /** 测试注入：覆盖内联的控制台资源 */
   consoleAssets?: { indexHtml: string; assets: Record<string, { type: string; body: string }> };
 }
@@ -95,6 +98,8 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
   const auth = opts.consoleAuth ?? new ConsoleAuth({ home: opts.home });
   // SSO 未注入时按环境变量自建：未配置 = 端点 501，而不是"假装有跳转链接"
   const sso = opts.sso ?? new SsoService({ consoleUsername: auth.username });
+  // 登录失败限流：默认按环境变量创建（5 次 / 60000ms），测试可注入可控时钟
+  const loginLimiter = opts.loginRateLimiter ?? createLoginRateLimiterFromEnv();
   const consoleAssets = opts.consoleAssets ?? {
     indexHtml: CONSOLE_INDEX_HTML,
     assets: CONSOLE_ASSETS,
@@ -126,7 +131,11 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
       headers: { "content-type": "text/html; charset=utf-8", "cache-control": NO_STORE },
     });
 
-  const handleAuth = async (req: Request, pathname: string): Promise<Response> => {
+  const handleAuth = async (
+    req: Request,
+    pathname: string,
+    clientIp: string,
+  ): Promise<Response> => {
     if (pathname === "/api/auth/state") {
       if (req.method !== "GET") return methodNotAllowed("GET");
       const session = auth.authenticate(req, token);
@@ -153,9 +162,26 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
       if (username.length === 0 || password.length === 0) {
         return jsonError(400, "LOGIN_FIELDS_REQUIRED", "username and password are required");
       }
+      // 限流 key = username + 客户端 IP：既防单账号爆破，也不让同一 IP 拖累别的账号。
+      // 400（body 非法 / 字段缺失）在上面就返回了，不计入失败次数。
+      const rateLimitKey = `${username}|${clientIp}`;
+      const limit = loginLimiter.check(rateLimitKey);
+      if (limit.limited) {
+        // 429 需要 Retry-After，jsonError 不支持自定义 header，这里单独构造
+        return Response.json(
+          {
+            code: "LOGIN_RATE_LIMITED",
+            message: "Too many failed login attempts. Try again later.",
+          },
+          { status: 429, headers: { "retry-after": String(limit.retryAfterSeconds) } },
+        );
+      }
       if (!auth.verifyCredentials(username, password)) {
+        loginLimiter.recordFailure(rateLimitKey);
         return jsonError(401, "INVALID_CREDENTIALS", "wrong username or password");
       }
+      // 成功登录清零：之前的失败不残留，避免"偶尔输错几次就把自己锁死"
+      loginLimiter.reset(rateLimitKey);
       const issued = auth.issue(username);
       return Response.json(
         { authenticated: true, user: username, expiresAt: issued.expiresAt },
@@ -212,7 +238,7 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
     return jsonError(404, "NOT_FOUND", `no route for ${req.method} ${pathname}`);
   };
 
-  const route = async (req: Request): Promise<Response> => {
+  const route = async (req: Request, clientIp: string): Promise<Response> => {
     const url = new URL(req.url);
     const path = url.pathname;
 
@@ -252,7 +278,7 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
     if (req.method === "GET" && path === "/favicon.ico") return new Response(null, { status: 204 });
 
     // ---- 控制台会话端点 ----
-    if (path.startsWith("/api/auth/")) return handleAuth(req, path);
+    if (path.startsWith("/api/auth/")) return handleAuth(req, path, clientIp);
 
     // ---- 业务 API 统一鉴权：cookie 或配置好的 Bearer token ----
     if (path.startsWith("/api/") && !isConsolePublicPath(path)) {
@@ -279,9 +305,12 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
     port: opts.port,
     hostname,
     tls,
-    async fetch(req: Request): Promise<Response> {
+    async fetch(req: Request, server): Promise<Response> {
       const requestId = crypto.randomUUID();
       const path = new URL(req.url).pathname;
+      // 客户端 IP 用于登录失败限流；取不到（unix socket / 已断开）时归为 unknown，
+      // 保证限流 key 永远存在，而不是因为 null 跳过计数。
+      const clientIp = server.requestIP(req)?.address ?? "unknown";
       // drain 期间只保留 liveness：其余一律 503，带 Retry-After 让客户端稍后重试
       if (draining && path !== "/livez")
         return new Response(
@@ -298,7 +327,7 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
       inflight++;
       let response: Response;
       try {
-        response = await route(req);
+        response = await route(req, clientIp);
       } catch {
         response = errorBody("INTERNAL_ERROR", "Request could not be completed.");
       } finally {

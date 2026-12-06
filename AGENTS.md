@@ -38,14 +38,15 @@
 - **控制台对照指南第 10 章补齐** ✅ 工作流 SVG 画布（节点拖拽/增删、连线、节点 JSON 编辑、本地图校验、保存前 `/api/workflows/validate`）；设备事件 SSE（500ms 服务端轮询 + 120ms 前端批渲染 + 断线重连/降级 3s 轮询）；顶栏设备选择器（localStorage 持久化）；图表字段/时间窗；创建产品 `device.modeling` 流式生成 + `/api/products/validate`；日志 2s 自动刷新/复制；设置页可编辑（`PUT /api/config`，密钥不回显、写文件后重启生效）；工具页白名单开关（`permissions.tools`）。新增后端：`POST /api/products/validate`、`GET /api/products/:id/versions`、`POST /api/workflows/validate`、`GET /api/device-events/stream`、`PUT /api/config`（apiRoutes 35）
 - **LU-13 / FR-13、FR-16 计量与发布** ✅ `ai_usage_records`（第 25 张表）+ `0002` 迁移；`AiUsageService` 按 provider+model 记账/聚合/成本换算，TurnService 每回合结束记账（成功/失败/取消都记）；`GET /api/usage/summary`（别名 `/api/monitoring/ai-usage`）；release manifest（文件哈希/大小/构建时间/commit/HMAC-SHA256）+ `sign:release` / `verify:release`，`build` 末尾自动生成。⚠️ 签名可复验的前提是 `DEVICE_AGENT_RELEASE_KEY` 与构建时一致；未设置时清单标记 unsigned，`verify:release` 会按预期 exit 1。
 - **跳转式 SSO 端点（LU-12/FR-21 扩展）** ⚠️ `/api/auth/login-url` + `/api/auth/callback`：state 随机/一次性/10 分钟 TTL，默认未配置返回 501；**未做 IdP code exchange**，配置后回调只校验 `state` + `code` 非空就签发会话。仅作为课程端点骨架，不要当生产 SSO 用；控制台登录页仍走账号口令。
+- **控制台登录失败限流** ✅ `standalone/login-rate-limit.ts`：按 `username|clientIp` 滑动窗口，默认 5 次/60 秒；命中返回 429 `LOGIN_RATE_LIMITED` + `Retry-After`；成功登录清零；`DEVICE_AGENT_CONSOLE_LOGIN_MAX_ATTEMPTS` / `DEVICE_AGENT_CONSOLE_LOGIN_WINDOW_MS` 可覆盖。动态扩展注册表也已接入 `createAgentTools()` 装配（默认空注册表，工具目录不变）。
 
-质量门（2026-12-06 晚实测，控制台补齐后）：
-- `bun test` **510 pass / 0 fail**（36 文件，1852 expect）
+质量门（2026-12-06 晚实测，控制台补齐 + 登录限流后）：
+- `bun test` **530 pass / 0 fail**（39 文件，1923 expect）
 - `bun run typecheck` **0 error**
-- `bun run lint` **exit 0**（177 文件，0 warnings / 9 infos，均非阻断）
+- `bun run lint` **exit 0**（181 文件，0 warnings / 9 infos，均非阻断）
 - 回归脚本：`bun run db:check` OK（25 表 / 3 迁移 / WAL / FK=1）、`bun run e2e:m3` OK（16 项）、`bun run verify:m4` OK（16 项）、`bun run verify:merge` OK（18 项 + 401 鉴权）、`bun run verify:transport` OK（cookie/Bearer/TLS）、`bun run verify:package` OK、`bun run build` OK（单文件 111.6 MB，含新控制台）
 - `bun run verify:release`：带 `DEVICE_AGENT_RELEASE_KEY` 时通过；未带且清单 `signed=true` 时按预期 exit 1
-- 课程交付物：`docs/边缘计算课程报告.docx`（33 页）、`docs/答辩PPT.pptx`（12 页 16:9；另有 `答辩PPT-15分钟.pptx`）、`docs/演示话术脚本.md`（535 行）；已刷新到 510 pass / 25 表 / `ae22cbd`，10 张运行截图与交付 ZIP 已重打（2026-12-06）
+- 课程交付物：`docs/边缘计算课程报告.docx`（33 页）、`docs/答辩PPT.pptx`（12 页 16:9；另有 `答辩PPT-15分钟.pptx`）、`docs/演示话术脚本.md`（535 行）；报告/PPT 已刷新到 510 pass / 25 表 / `ae22cbd`（2026-12-06），当前代码为 530 pass，答辩前如需数字一致需重打；10 张运行截图与交付 ZIP 已重打（2026-12-06）
 
 尚未完成（如实记录）：
 - **SSO 的真实身份校验**：`/api/auth/callback` 未做 IdP code exchange / JWT 验签；配置 issuer/clientId 后只校验 state + 任意非空 code，默认关闭。接真实 IdP 前不能当认证用。
@@ -53,7 +54,7 @@
 - **`bash tests/e2e.sh` 的 SDK 段**：python + C 段依赖工具链，缺工具链时自动 SKIP（8b53213），不再中断；要实测两种客户端需装工具链。
 - `/api/tool-catalog` 只列真实装配的 19 个，不是描述符表全量（刻意如此：目录必须与实际可用性一致）。
 - **release 签名密钥管理**：密钥只在构建/验证环境变量里，不落库；换机器验签必须导出同一把，否则 `verify:release` 会失败。
-- **控制台剩余差距**：登录失败限流未做；工作流画布是手写 SVG 布局，没有 ELK 自动布局；设置保存后需要重启网关（明确提示，不谎称热加载）。
+- **控制台剩余差距**：工作流画布是手写 SVG 布局，没有 ELK 自动布局；设置保存后需要重启网关（明确提示，不谎称热加载）。登录失败限流已做（5 次/60 秒，可配），但未做验证码/账户锁定。
 
 ## 硬性规则（评分红线，违反即扣分）
 - **L1 契约一致**（占 20%）：接口路径、工具名、配置项必须与原系统相同；端口 3000 默认只监听 127.0.0.1（写死 0.0.0.0 是安全事故）；`/livez` 不查库、`/readyz` 语义分离
@@ -74,11 +75,11 @@
 - **12.03**：另一条线推 `e35b8ec`（scoped device tools + TLS + SDK 打包 + 答辩文档 + `tests/e2e.sh`）
 - **12.05**：用户裁决「以 `e35b8ec` 为准，只补它没有的」，移植得到 `94b2210`，随后 `65eb8dd` 修文档、`beca801` 对齐 biome schema（429 pass，main）
 - **12.06**：M9 落地（console-auth → FR-27 → 九页控制台 + 静态托管 / embed），446 pass；随后修工具描述符注册表，447 pass；控制台改为默认强制登录，验收脚本统一用 `scripts/console-session.ts` 换 cookie
-- **12.06 晚**：LU-13 计量与发布清单签名、SSO 端点骨架、控制台增强（产品/设备/工作流/定时/日志/图表）落地，481 pass；随后补齐工作流画布、设备事件 SSE、产品建模/校验、设备选择器、日志轮询，507 pass；再补设置页可编辑与工具白名单开关，510 pass；重新 `web:embed`，`bun run build` + `verify:package` OK；报告/PPT 刷新到 510/25 表，10 张截图与交付 ZIP 重打
+- **12.06 晚**：LU-13 计量与发布清单签名、SSO 端点骨架、控制台增强（产品/设备/工作流/定时/日志/图表）落地，481 pass；随后补齐工作流画布、设备事件 SSE、产品建模/校验、设备选择器、日志轮询，507 pass；再补设置页可编辑与工具白名单开关，510 pass；最后补登录失败限流、动态扩展装配与交付文档同步，530 pass；重新 `web:embed`，`bun run build` + `verify:package` OK；报告/PPT 刷新到 510/25 表，10 张截图与交付 ZIP 重打
 
 **剩余项（截止 12-07）**：
 1. **交付物人工核版**：报告/PPT/截图/ZIP 已重打；答辩前再核版式、页码与 ZIP 排除项（不应含 .device_agent / node_modules / dist）
-2. **控制台剩余差距**：登录失败限流；ELK 自动布局；设置保存后的重启提示已做，热加载未做
+2. **控制台剩余差距**：ELK 自动布局；设置保存后的重启提示已做，热加载未做
 3. **答辩机准备**：`bash tests/e2e.sh` 的 SDK python/C 段缺工具链时自动 SKIP；要实跑需装工具链
 4. **设计边界不交付**：A2A、IM、语音（`/api/a2a/agents` 明确 `implemented=false`）；真实 SSO 需补 code exchange
 

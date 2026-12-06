@@ -303,7 +303,7 @@ mock 从 system prompt 读产品作用域 → 发起 `list_devices` → 工具�
 2. **非法路径参数返回 404 而不是 400**：对方的 `prefixHttpRoutes` 用 `^[A-Za-z0-9_-]+$` 白名单过滤，`%2F`、`..` 根本进不到 handler
 3. **405 响应体用对方的形状** `{code, message}` + `Allow` 头，不再带 `details.allow`
 
-测试基线因此从移植前的 513 降到 **429**：部分用例被对方的等价（且更严格）用例替代，功能未减少。此后补 `query_service_logs` 与 HTTP drain 用例（433），M9 又加 13 条，随后补工具描述符覆盖断言 +1；LU-13 计量/usage API/SSO/真实模型路径再 +34，控制台补齐（画布/SSE/validate/versions）再 +26，设置写入与工具开关再 +3，当前为 **510**。
+测试基线因此从移植前的 513 降到 **429**：部分用例被对方的等价（且更严格）用例替代，功能未减少。此后补 `query_service_logs` 与 HTTP drain 用例（433），M9 又加 13 条，随后补工具描述符覆盖断言 +1；LU-13 计量/usage API/SSO/真实模型路径再 +34，控制台补齐（画布/SSE/validate/versions）再 +26，设置写入与工具开关再 +3；最后补登录失败限流与动态扩展装配 +20，当前为 **530**。
 
 ---
 
@@ -415,12 +415,12 @@ device-agent/
 | M6 通道与 API | LU-07 | ✅ HTTP/SSE + REST + TLS + 优雅关闭；IM / A2A / 语音通道未接（设计走查） |
 | M7 工作流 | LU-09 | ✅ 5 触发器 / 8 操作符 / 7 动作 / 6 节点 + 去重 + 防自激 |
 | M8 定时 + 技能 | LU-10 | ✅ 3 种调度 + 自写 cron + 策略快照 + `SKILL.md` 校验 |
-| M9 控制台 + 发布 | LU-12 / LU-13 | ✅ LU-12：十路由控制台（九页 + 设备页）+ `console-auth`（HMAC cookie / 12h / 默认强制）+ FR-27 五类提示词任务 + 静态托管与 embed + 工作流 SVG 画布 + 设备事件 SSE + 产品建模/校验 + 设备选择器 + 设置页写入 + 工具白名单开关；LU-13：`ai_usage_records` / usage API / release manifest 签名；SSO 端点骨架（未做 IdP code exchange） |
+| M9 控制台 + 发布 | LU-12 / LU-13 | ✅ LU-12：十路由控制台（九页 + 设备页）+ `console-auth`（HMAC cookie / 12h / 默认强制）+ 登录失败限流（5 次/60s，可配）+ FR-27 五类提示词任务 + 静态托管与 embed + 工作流 SVG 画布 + 设备事件 SSE + 产品建模/校验 + 设备选择器 + 设置页写入 + 工具白名单开关；LU-13：`ai_usage_records` / usage API / release manifest 签名；SSO 端点骨架（未做 IdP code exchange） |
 
 ### 交付状态（2026-12-06 实测，M9 后）
 
-- 课程交付物已产出：`docs/边缘计算课程报告.docx`（33 页 / 14 表）、`docs/答辩PPT.pptx`（12 页 16:9）、`docs/演示话术脚本.md`（535 行，含翻车补救与 Q&A）；报告/PPT 已按 510 测试 / 25 表刷新，10 张运行截图与交付 ZIP 已重打
-- 质量门：`bun test` **510 pass / 0 fail**（36 文件 / 1852 expect）；`bun run lint` **exit 0**（177 文件，0 warnings / 9 infos，均非阻断）；`db:check` 25 表 / 3 迁移；API 路由 35；`verify:m4` 16 项、`verify:merge` 18 项、`e2e:m3` 16 项、`verify:transport` 全 PASS；`verify:package` PASS；`verify:release` 需带 `DEVICE_AGENT_RELEASE_KEY` 才能复验签名
+- 课程交付物已产出：`docs/边缘计算课程报告.docx`（33 页 / 14 表）、`docs/答辩PPT.pptx`（12 页 16:9）、`docs/演示话术脚本.md`（535 行，含翻车补救与 Q&A）；报告/PPT 已按 510 测试 / 25 表刷新，10 张运行截图与交付 ZIP 已重打；当前代码已到 530 测试，答辩前如需文档数字一致需重打
+- 质量门：`bun test` **530 pass / 0 fail**（39 文件 / 1923 expect）；`bun run lint` **exit 0**（181 文件，0 warnings / 9 infos，均非阻断）；`db:check` 25 表 / 3 迁移；API 路由 35；`verify:m4` 16 项、`verify:merge` 18 项、`e2e:m3` 16 项、`verify:transport` 全 PASS；`verify:real-model` 35/35 PASS；`verify:package` PASS；`verify:release` 需带 `DEVICE_AGENT_RELEASE_KEY` 才能复验签名
 
 ---
 

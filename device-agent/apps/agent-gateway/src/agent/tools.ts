@@ -21,6 +21,7 @@ import { Type } from "@sinclair/typebox";
 import type { TimerManager } from "../automation/timers/timer-manager";
 import type { CommandDispatcher } from "../devices/command-dispatcher";
 import { scopedDeviceTools } from "../tools/device-tools";
+import { getDynamicTools } from "../tools/extensions/registry";
 import { createMemoryTools } from "../tools/memory-tools";
 import { createServiceLogTools } from "../tools/service-log-tools";
 import { createSkillTool } from "../tools/skill-tool";
@@ -37,7 +38,7 @@ import {
   toolAllowed,
 } from "./capability-policy";
 import type { SkillCatalog } from "./skills/index";
-import type { ApprovalHandler } from "./tool-approval";
+import { type ApprovalHandler, assertNoDynamicToolNameConflicts } from "./tool-approval";
 
 /** 工具名常量：mock 模型、系统提示词、测试断言都引用这里，避免三处写死字符串。 */
 export const LIST_DEVICES_TOOL = "list_devices";
@@ -151,16 +152,22 @@ export function createAgentTools(deps: AgentToolsDeps): AgentTool[] {
     },
   };
 
-  if (deps.scope?.productId && !deps.service.getProduct(deps.scope.productId))
-    return gatewayAllows(deps.allowedTools, LIST_DEVICES_TOOL) ? [listDevices] : [];
+  const dynamic = getDynamicTools();
+
+  if (deps.scope?.productId && !deps.service.getProduct(deps.scope.productId)) {
+    const statics = gatewayAllows(deps.allowedTools, LIST_DEVICES_TOOL) ? [listDevices] : [];
+    assertNoDynamicToolNameConflicts(statics, dynamic);
+    return [...statics, ...dynamic].filter((tool) => gatewayAllows(deps.allowedTools, tool.name));
+  }
   const base = [listDevices, ...scopedDeviceTools(deps)].filter(
     (tool) =>
       gatewayAllows(deps.allowedTools, tool.name) &&
       (!deps.scope?.productId || toolAllowed(deps.service, deps.scope.productId, tool.name)),
   );
-  return [...base, ...extendedTools(deps)].filter((tool) =>
-    gatewayAllows(deps.allowedTools, tool.name),
-  );
+  const statics = [...base, ...extendedTools(deps)];
+  // 动态工具与内置/保留名冲突必须抛错，不能静默覆盖。
+  assertNoDynamicToolNameConflicts(statics, dynamic);
+  return [...statics, ...dynamic].filter((tool) => gatewayAllows(deps.allowedTools, tool.name));
 }
 
 /**
