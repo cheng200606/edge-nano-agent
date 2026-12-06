@@ -40,6 +40,7 @@
 - `bun run typecheck` **0 error**
 - `bun run lint` **exit 0**（166 文件，1 warning / 9 infos，均非阻断）
 - 回归脚本：`bun run db:check` OK、`bun run e2e:m3` OK（16 项）、`bun run verify:m4` OK（16 项）、`bun run verify:merge` OK（18 项 + 401 鉴权）、`bun run verify:transport` OK（cookie/Bearer/TLS）、`bun run verify:package` OK
+- 课程交付物：`docs/边缘计算课程报告.docx`（33 页，Word 统计）、`docs/答辩PPT.pptx`（12 页 16:9）、`docs/演示话术脚本.md`（535 行）
 
 尚未完成（如实记录）：
 - **LU-13 计量与正式分发**：AI 用量计费、release manifest 签名未做（单文件编译与 drizzle sidecar 已验）
