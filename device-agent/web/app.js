@@ -920,8 +920,10 @@
         tail.textContent = `${error.code || "ERROR"}: ${error.message}`;
       }
     };
-    view.querySelector("#log-load").addEventListener("click", load);
-    view.querySelector("#log-refresh").addEventListener("click", () => renderRoute());
+    const loadButton = view.querySelector("#log-load");
+    const refreshButton = view.querySelector("#log-refresh");
+    loadButton?.addEventListener("click", load);
+    refreshButton?.addEventListener("click", () => renderRoute());
     if (items.length > 0) load();
   }
 
