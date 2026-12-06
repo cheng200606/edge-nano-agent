@@ -98,6 +98,7 @@ button { cursor: pointer; }
 .topbar p { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
 .topbar-right { display: flex; align-items: center; gap: 10px; }
 .select-wrap { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.select-wrap[hidden] { display: none; }
 .select-wrap select {
   min-width: 150px;
   padding: 7px 10px;
@@ -177,6 +178,16 @@ button.primary:hover { filter: brightness(1.05); }
 button:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .form { display: flex; flex-direction: column; gap: 12px; }
+.ai-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+.ai-box pre.json { max-height: 220px; background: var(--panel); }
 .field { display: flex; flex-direction: column; gap: 5px; }
 .field > span { color: var(--muted); font-size: 12px; }
 .field input, .field select, .field textarea {
@@ -380,6 +391,41 @@ button.mini:hover { color: var(--text); background: var(--panel-2); }
 }
 .mode-switch label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .mode-switch .muted { margin-left: auto; font-size: 11px; }
+
+/* 工作流画布 */
+.inline-field { flex-direction: row; align-items: center; gap: 6px; }
+.inline-field > span { white-space: nowrap; }
+.inline-field select, .inline-field input {
+  width: auto; min-width: 110px; padding: 7px 9px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--panel);
+}
+.wf-canvas-toolbar { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; }
+.wf-canvas-wrap { height: 460px; overflow: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); }
+.wf-canvas { position: relative; min-width: 900px; min-height: 460px; }
+.wf-canvas svg.wf-edges { position: absolute; inset: 0; color: var(--muted); pointer-events: none; }
+.wf-edge { fill: none; stroke: var(--muted); stroke-width: 1.4; opacity: 0.8; }
+.wf-edge-label { fill: var(--muted); font-size: 10px; font-family: var(--mono); }
+.wf-node {
+  position: absolute; width: 200px; padding: 10px 11px;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--panel); box-shadow: var(--shadow);
+  cursor: grab; user-select: none;
+}
+.wf-node:active { cursor: grabbing; }
+.wf-node.selected { outline: 2px solid var(--accent); outline-offset: 1px; }
+.wf-node.has-issue { border-color: var(--danger); box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 25%, transparent); }
+.wf-node.trigger { border-style: dashed; background: var(--accent-soft); }
+.wf-node-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.wf-node-id { font-family: var(--mono); font-size: 12px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-node-type { color: var(--muted); font-size: 10px; white-space: nowrap; }
+.wf-node-summary { margin-top: 6px; color: var(--muted); font-size: 11px; line-height: 1.45; max-height: 32px; overflow: hidden; }
+.wf-edge-bar { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.wf-edge-list { display: flex; flex-direction: column; gap: 4px; flex-basis: 100%; }
+.wf-edge-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); font-family: var(--mono); font-size: 11px; }
+.wf-node-editor { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); }
+.wf-node-editor[hidden] { display: none; }
+.wf-node-editor-head { justify-content: space-between; }
+button.mini.danger { color: var(--danger); }
 details.advanced { border-top: 1px dashed var(--border); padding-top: 12px; }
 details.advanced summary { cursor: pointer; color: var(--muted); font-size: 12px; user-select: none; }
 details.advanced summary:hover { color: var(--text); }

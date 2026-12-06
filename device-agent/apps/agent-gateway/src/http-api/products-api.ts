@@ -3,18 +3,21 @@
  *
  *   GET    /api/products                列表（可按 lifecycleStatus 过滤、limit 截断）
  *   POST   /api/products                创建（409 = 已存在）
+ *   POST   /api/products/validate       只校验 DeviceSpec，不落库（200 + ok/issues）
  *   GET    /api/products/:productId     详情（带 deviceCount）
  *   PATCH  /api/products/:productId     局部更新
  *   DELETE /api/products/:productId     删除（事务级联，由持久化层保证）
  *   POST   /api/products/:productId/publish   发布：version + 1 并落版本快照
- *   GET    /api/products/:productId/versions  501（product_versions 表有，读服务的门面还没有）
+ *   GET    /api/products/:productId/versions  版本历史（version DESC，最多 200 条）
  *
  * 产品 ID 同时是 MQTT 主题段，必须与 DB 的 check 约束一致
  * （`NOT GLOB '*[^A-Za-z0-9_-]*'`）：先在 HTTP 层 400，才不会把 SQLITE_CONSTRAINT 变成 500。
  */
+import { validateDeviceSpec } from "@device-agent/shared/device-spec-schema";
+
 import type { ApiDeps } from "./api-context";
-import { API_CODES, ApiError, conflict, withErrorHandling } from "./errors";
-import { requireProduct, toProductView } from "./resource-lookup";
+import { API_CODES, badRequest, conflict, notFound, withErrorHandling } from "./errors";
+import { requireProduct, toProductVersionView, toProductView } from "./resource-lookup";
 import { jsonResponse, pageResponse } from "./responses";
 import { byMethod, type Route } from "./route-table";
 import {
@@ -55,6 +58,9 @@ const UPDATE_FIELDS = [
   "iotPlatformProviderId",
   "lifecycleStatus",
 ] as const;
+
+/** 校验端点只接受 deviceSpec：这是「校验结果」，其余字段一律视为请求错误。 */
+const VALIDATE_FIELDS = ["deviceSpec"] as const;
 
 export function createProductRoutes(deps: ApiDeps): Route[] {
   const log = deps.logger.child("products");
@@ -106,6 +112,25 @@ export function createProductRoutes(deps: ApiDeps): Route[] {
           status: 201,
           headers: { location: `/api/products/${row.id}` },
         });
+      }, log),
+    }),
+
+    // ------------------------------------------- 字面量段：必须优先于 :productId
+    byMethod("/products/validate", {
+      POST: withErrorHandling(async (req) => {
+        const body = await readJsonBody(req);
+        assertKnownFields(body, VALIDATE_FIELDS);
+        // 缺字段是「请求非法」(400)；字段内容不合法是「校验结果」(200 + ok:false)。
+        if (body.deviceSpec === undefined) {
+          throw badRequest(API_CODES.VALIDATION_FAILED, 'field "deviceSpec" is required', {
+            field: "deviceSpec",
+          });
+        }
+        const result = validateDeviceSpec(body.deviceSpec);
+        if (result.data === null || result.issues.length > 0) {
+          return jsonResponse({ ok: false, issues: result.issues });
+        }
+        return jsonResponse({ ok: true, issues: [], deviceSpec: result.data });
       }, log),
     }),
 
@@ -161,16 +186,22 @@ export function createProductRoutes(deps: ApiDeps): Route[] {
     }),
 
     byMethod("/products/:productId/versions", {
-      GET: withErrorHandling(async (_req, params) => {
+      GET: withErrorHandling(async (req, params) => {
         const productId = readPathParam(params, "productId");
-        requireProduct(service, productId);
-        // product_versions 表已存在（publish 时写入），但持久化层还没有 listProductVersions 门面。
-        // 不返回假数据，显式 501 + code。
-        throw new ApiError(
-          501,
-          API_CODES.PRODUCT_VERSIONS_NOT_IMPLEMENTED,
-          "reading product version history is not implemented yet (DeviceService has no listProductVersions facade)",
-        );
+        const url = new URL(req.url);
+        const limit = readLimitQuery(url, { fallback: 50, max: 200 });
+        const rows = service.listProductVersions(productId, limit);
+        // undefined 只为「产品不存在」返回；产品存在但未发布过是空数组。
+        if (rows === undefined) {
+          throw notFound(API_CODES.PRODUCT_NOT_FOUND, `product not found: ${productId}`, {
+            productId,
+          });
+        }
+        return jsonResponse({
+          productId,
+          count: rows.length,
+          versions: rows.map((row) => toProductVersionView(row)),
+        });
       }, log),
     }),
   ];

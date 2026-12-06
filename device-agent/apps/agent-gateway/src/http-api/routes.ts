@@ -14,6 +14,7 @@
 import type { TimerManager } from "../automation/timers/timer-manager";
 import { byMethod as routeByMethod, prefixHttpRoutes as routeTable } from "../http/routing";
 import type { ApiDeps } from "./api-context";
+import { createDeviceEventRoutes } from "./device-events-stream";
 import { createDeviceRoutes } from "./devices-api";
 import { createOpsRoutes } from "./ops-api";
 import { createPlatformRoutes } from "./platform-api";
@@ -83,6 +84,7 @@ export function createApiRouter(deps: ApiDeps, options: ApiRouterOptions = {}): 
   const routes: Route[] = [
     ...createProductRoutes(deps),
     ...createDeviceRoutes(deps),
+    ...createDeviceEventRoutes(deps),
     ...createOpsRoutes(deps),
     ...createPlatformRoutes(deps),
     ...createWorkflowRoutes(deps, options.workflowRuntime),

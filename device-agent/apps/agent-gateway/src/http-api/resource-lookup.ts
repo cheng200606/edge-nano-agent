@@ -16,6 +16,7 @@ import type {
   DeviceRow,
   DeviceService,
   ProductRow,
+  ProductVersionRow,
 } from "@device-agent/persistence/device-service";
 
 import { API_CODES, ApiError, notFound } from "./errors";
@@ -74,6 +75,22 @@ export function toProductView(row: ProductRow, deviceCount?: number): ProductVie
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     ...(deviceCount === undefined ? {} : { deviceCount }),
+  };
+}
+
+export interface ProductVersionView {
+  version: number;
+  note: string;
+  deviceSpec: unknown;
+  createdAt: number;
+}
+
+export function toProductVersionView(row: ProductVersionRow): ProductVersionView {
+  return {
+    version: row.version,
+    note: row.note,
+    deviceSpec: row.deviceSpec,
+    createdAt: row.createdAt,
   };
 }
 

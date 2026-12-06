@@ -11,7 +11,7 @@
  *   a) registerDevice 幂等     b) 事件分页用 id 游标而非 offset
  *   c) 状态更新必须带 last_seen  d) deleteProduct 事务级联
  */
-import { and, asc, desc, eq, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, lt, sql } from "drizzle-orm";
 
 import type { DatabaseHandle } from "./db/client";
 import { deviceCommands } from "./db/schema-commands";
@@ -56,6 +56,7 @@ export interface ProductInput {
 }
 
 export type ProductRow = typeof products.$inferSelect;
+export type ProductVersionRow = typeof productVersions.$inferSelect;
 export type DeviceRow = typeof devices.$inferSelect;
 export type DeviceEventRow = typeof deviceEvents.$inferSelect;
 export type DeviceCommandRow = typeof deviceCommands.$inferSelect;
@@ -193,6 +194,22 @@ export class DeviceService {
         .run();
     });
     return { version: nextVersion };
+  }
+
+  /**
+   * 产品版本历史：按 version 降序（最新在前）。
+   * 产品不存在返回 undefined，与 `getProduct` 的「查不到」语义一致；
+   * 产品存在但从未发布过则返回空数组（不是 404）。
+   */
+  listProductVersions(productId: string, limit = 50): ProductVersionRow[] | undefined {
+    if (!this.getProduct(productId)) return undefined;
+    return this.db
+      .select()
+      .from(productVersions)
+      .where(eq(productVersions.productId, productId))
+      .orderBy(desc(productVersions.version))
+      .limit(limit)
+      .all();
   }
 
   /**
@@ -374,6 +391,41 @@ export class DeviceService {
       .from(deviceEvents)
       .where(and(...conditions))
       .orderBy(desc(deviceEvents.id))
+      .limit(limit)
+      .all();
+  }
+
+  /**
+   * SSE 起始游标：过滤范围内最大的事件 id；范围内没有事件返回 0。
+   * 与 `listDeviceEventsAfter` 共用 productId / deviceId 过滤语义。
+   */
+  getMaxDeviceEventId(productId: string, deviceId?: string): number {
+    const conditions = [eq(deviceEvents.productId, productId)];
+    if (deviceId !== undefined) conditions.push(eq(deviceEvents.deviceId, deviceId));
+    const row = this.db
+      .select({ id: deviceEvents.id })
+      .from(deviceEvents)
+      .where(and(...conditions))
+      .orderBy(desc(deviceEvents.id))
+      .limit(1)
+      .get();
+    return row?.id ?? 0;
+  }
+
+  /** 增量读取：id 严格大于 afterId，按 id 升序；deviceId 可选过滤。 */
+  listDeviceEventsAfter(
+    productId: string,
+    deviceId: string | undefined,
+    afterId: number,
+    limit = 200,
+  ): DeviceEventRow[] {
+    const conditions = [eq(deviceEvents.productId, productId), gt(deviceEvents.id, afterId)];
+    if (deviceId !== undefined) conditions.push(eq(deviceEvents.deviceId, deviceId));
+    return this.db
+      .select()
+      .from(deviceEvents)
+      .where(and(...conditions))
+      .orderBy(asc(deviceEvents.id))
       .limit(limit)
       .all();
   }

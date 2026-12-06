@@ -329,6 +329,24 @@ export function readPositiveIntQuery(url: URL, field: string): number | undefine
   return value;
 }
 
+/**
+ * 非负整数查询参数（SSE 的 `since=0` 合法；与 `readPositiveIntQuery` 区分）。
+ * 缺省或空串返回 undefined，交给调用方决定默认值。
+ */
+export function readNonNegativeIntQuery(url: URL, field: string): number | undefined {
+  const raw = url.searchParams.get(field);
+  if (raw === null || raw.trim() === "") return undefined;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 0) {
+    throw badRequest(
+      API_CODES.INVALID_QUERY_PARAM,
+      `query parameter "${field}" must be a non-negative integer`,
+      { field, value: raw, min: 0 },
+    );
+  }
+  return value;
+}
+
 export function readEnumQuery<T extends string>(
   url: URL,
   field: string,

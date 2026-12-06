@@ -1,7 +1,7 @@
 /**
- * 产品 REST 单测：列表 / 创建 / 详情 / 更新 / 删除 / 发布 / 501 版本历史。
+ * 产品 REST 单测：列表 / 创建 / DeviceSpec 校验 / 详情 / 更新 / 删除 / 发布 / 版本历史。
  *
- * 每个正常路径都配一个错误分支（400 / 404 / 409 / 501），
+ * 每个正常路径都配一个错误分支（400 / 404 / 409 / 405），
  * 因为路由层最容易漏的正是「不存在的资源」与「非法入参」。
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -109,6 +109,93 @@ describe("POST /api/products", () => {
   });
 });
 
+describe("POST /api/products/validate", () => {
+  test("合法 DeviceSpec → 200 { ok: true, issues: [], deviceSpec }", async () => {
+    const { status, json } = await callApi<{
+      ok: boolean;
+      issues: unknown[];
+      deviceSpec: { name: string; description: string; properties: Record<string, unknown> };
+    }>(fx.router, "POST", "/api/products/validate", {
+      deviceSpec: { name: "thermostat" },
+    });
+    expect(status).toBe(200);
+    expect(json.ok).toBe(true);
+    expect(json.issues).toEqual([]);
+    expect(json.deviceSpec.name).toBe("thermostat");
+    expect(json.deviceSpec.description).toBe("");
+    expect(json.deviceSpec.properties).toEqual({});
+  });
+
+  test("非法 DeviceSpec → 200 { ok: false, issues }（不是 400）", async () => {
+    const { status, json } = await callApi<{
+      ok: boolean;
+      issues: Array<{ path: string; message: string }>;
+    }>(fx.router, "POST", "/api/products/validate", {
+      deviceSpec: { name: "thermostat", properties: { power: { type: "bool", enum: ["on"] } } },
+    });
+    expect(status).toBe(200);
+    expect(json.ok).toBe(false);
+    expect(json.issues.length).toBeGreaterThan(0);
+    expect(json.issues[0]?.path).toBe("properties.power.enum");
+    expect(typeof json.issues[0]?.message).toBe("string");
+  });
+
+  test("telemetry 旧字段按 properties 兼容校验", async () => {
+    const { status, json } = await callApi<{
+      ok: boolean;
+      deviceSpec: { properties: Record<string, { type: string }> };
+    }>(fx.router, "POST", "/api/products/validate", {
+      deviceSpec: { name: "legacy", telemetry: { temperature: { type: "float" } } },
+    });
+    expect(status).toBe(200);
+    expect(json.ok).toBe(true);
+    expect(json.deviceSpec.properties.temperature?.type).toBe("float");
+  });
+
+  test("缺 deviceSpec → 400 VALIDATION_FAILED", async () => {
+    const { status, json } = await callApi<ErrorBody>(
+      fx.router,
+      "POST",
+      "/api/products/validate",
+      {},
+    );
+    expect(status).toBe(400);
+    expect(json.code).toBe("VALIDATION_FAILED");
+    expect(json.details?.field).toBe("deviceSpec");
+  });
+
+  test("未知字段 → 400 并列出 allowedFields", async () => {
+    const { status, json } = await callApi<ErrorBody>(fx.router, "POST", "/api/products/validate", {
+      deviceSpec: { name: "x" },
+      extra: true,
+    });
+    expect(status).toBe(400);
+    expect(json.code).toBe("VALIDATION_FAILED");
+    expect(json.details?.unsupportedFields).toEqual(["extra"]);
+  });
+
+  test("坏 JSON / 非对象 body → 400（请求本身非法）", async () => {
+    const badJson = await callApi<ErrorBody>(fx.router, "POST", "/api/products/validate", "{");
+    expect(badJson.status).toBe(400);
+    expect(badJson.json.code).toBe("INVALID_JSON");
+
+    const arrayBody = await callApi<ErrorBody>(fx.router, "POST", "/api/products/validate", []);
+    expect(arrayBody.status).toBe(400);
+    expect(arrayBody.json.code).toBe("VALIDATION_FAILED");
+  });
+
+  test("GET /api/products/validate 是 405（字面量优先，不当成产品 ID）", async () => {
+    const { status, headers, json } = await callApi<ErrorBody>(
+      fx.router,
+      "GET",
+      "/api/products/validate",
+    );
+    expect(status).toBe(405);
+    expect(headers.get("allow")).toBe("POST");
+    expect(json.code).toBe("METHOD_NOT_ALLOWED");
+  });
+});
+
 describe("GET / PATCH / DELETE /api/products/:productId", () => {
   test("详情带 deviceCount", async () => {
     fx.service.registerDevice("dev-1", "p-office");
@@ -185,15 +272,54 @@ describe("POST /api/products/:productId/publish", () => {
     expect(json.code).toBe("PRODUCT_NOT_FOUND");
   });
 
-  test("版本历史读取未实现 → 501 PRODUCT_VERSIONS_NOT_IMPLEMENTED（不返回假数据）", async () => {
+  test("GET versions 读取版本历史（version DESC，含 note/deviceSpec/createdAt）", async () => {
+    const { status, json } = await callApi<{
+      productId: string;
+      count: number;
+      versions: Array<{
+        version: number;
+        note: string;
+        deviceSpec: unknown;
+        createdAt: number;
+      }>;
+    }>(fx.router, "GET", "/api/products/p-office/versions");
+    expect(status).toBe(200);
+    expect(json.productId).toBe("p-office");
+    expect(json.count).toBe(2);
+    expect(json.versions.map((item) => item.version)).toEqual([3, 2]);
+    expect(json.versions[0]?.note).toBe("");
+    expect(json.versions[1]?.note).toBe("first release");
+    expect(json.versions[0]?.deviceSpec).toBeDefined();
+    expect(typeof json.versions[0]?.createdAt).toBe("number");
+  });
+
+  test("GET versions 支持 limit，且上限 200", async () => {
+    const limited = await callApi<{ count: number; versions: Array<{ version: number }> }>(
+      fx.router,
+      "GET",
+      "/api/products/p-office/versions?limit=1",
+    );
+    expect(limited.status).toBe(200);
+    expect(limited.json.count).toBe(1);
+    expect(limited.json.versions[0]?.version).toBe(3);
+
+    const tooLarge = await callApi<ErrorBody>(
+      fx.router,
+      "GET",
+      "/api/products/p-office/versions?limit=201",
+    );
+    expect(tooLarge.status).toBe(400);
+    expect(tooLarge.json.code).toBe("INVALID_QUERY_PARAM");
+  });
+
+  test("GET versions 产品不存在 → 404 PRODUCT_NOT_FOUND", async () => {
     const { status, json } = await callApi<ErrorBody>(
       fx.router,
       "GET",
-      "/api/products/p-office/versions",
+      "/api/products/ghost/versions",
     );
-    expect(status).toBe(501);
-    expect(json.code).toBe("PRODUCT_VERSIONS_NOT_IMPLEMENTED");
-    expect(json.code).not.toBe("NOT_IMPLEMENTED");
+    expect(status).toBe(404);
+    expect(json.code).toBe("PRODUCT_NOT_FOUND");
   });
 });
 

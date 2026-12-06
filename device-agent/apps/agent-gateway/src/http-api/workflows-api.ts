@@ -3,6 +3,7 @@
  *
  *   GET    /api/workflows                     列表（enabled / productId / limit / cursor）
  *   POST   /api/workflows                     保存（同 id 覆盖，201=新建 / 200=更新）
+ *   POST   /api/workflows/validate            只校验规则，不落库（200 + ok / 400 + issues）
  *   GET    /api/workflows/:workflowId         详情
  *   PUT    /api/workflows/:workflowId         更新（不存在 404）
  *   DELETE /api/workflows/:workflowId         删除（级联运行历史与去重键）
@@ -251,6 +252,17 @@ export function createWorkflowRoutes(
             headers: { location: `/api/workflows/${record.id}` },
           },
         );
+      }, log),
+    }),
+
+    // ------------------------------------------------------------ 校验（不落库）
+    // 字面量段：必须先于 /workflows/:workflowId 匹配（specificity 排序保证）。
+    byMethod("/workflows/validate", {
+      POST: withErrorHandling(async (req) => {
+        const body = await readJsonBody(req);
+        assertKnownFields(body, RULE_FIELDS);
+        parseRule(body);
+        return jsonResponse({ ok: true });
       }, log),
     }),
 
@@ -621,6 +633,7 @@ function createNotConfiguredRoutes(): Route[] {
   };
   return [
     byMethod("/workflows", { GET: handler, POST: handler }),
+    byMethod("/workflows/validate", { POST: handler }),
     byMethod("/workflows/:workflowId", { GET: handler, PUT: handler, DELETE: handler }),
     byMethod("/workflows/:workflowId/enable", { POST: handler, PATCH: handler }),
     byMethod("/workflows/:workflowId/runs", { GET: handler, POST: handler }),

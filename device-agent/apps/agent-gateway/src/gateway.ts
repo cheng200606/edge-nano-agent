@@ -269,6 +269,13 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
         // 两条实现线在 /api/products/.../commands 这类路径上重叠，
         // 以既有实现为准（它的 e2e 断言更严格：等 MQTT 回执、跨设备 403）。
         // 既有处理器未命中（返回 undefined）时才落到本仓库的 /api 路由表。
+        //
+        // 例外：/api/products/validate 是新路由的字面量段，但既有 resources 的
+        // /products/:productId 会先把它当成 productId=validate 并返回 405。
+        // 这条路径既有实现没有对应能力，必须直接交给新路由表。
+        if (new URL(req.url).pathname === "/api/products/validate") {
+          return api.handle(req);
+        }
         const inherited = await resourceHandler(req);
         if (inherited) return inherited;
         return api.handle(req);

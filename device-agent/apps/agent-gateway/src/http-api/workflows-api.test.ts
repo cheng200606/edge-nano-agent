@@ -137,6 +137,100 @@ describe("工作流 CRUD", () => {
   });
 });
 
+describe("POST /api/workflows/validate", () => {
+  test("合法规则 → 200 { ok: true }，且不落库", async () => {
+    const { status, json } = await call<{ ok: boolean }>(
+      "POST",
+      "/api/workflows/validate",
+      ruleBody({ id: "wf-validate" }),
+    );
+    expect(status).toBe(200);
+    expect(json.ok).toBe(true);
+
+    const saved = await call("GET", "/api/workflows/wf-validate");
+    expect(saved.status).toBe(404);
+  });
+
+  test("非法图（边指向未知节点）→ 400，issues 带 path/code/message/nodeId", async () => {
+    const { status, json } = await call<{
+      code: string;
+      message: string;
+      details: {
+        issues: Array<{ path: string; code: string; message: string; nodeId?: string }>;
+      };
+    }>("POST", "/api/workflows/validate", {
+      id: "wf-bad-validate",
+      name: "bad flow",
+      enabled: true,
+      trigger: { kind: "telemetry" },
+      flow: {
+        steps: [{ id: "done", type: "end" }],
+        edges: [{ from: "trigger", to: "ghost" }],
+      },
+    });
+    expect(status).toBe(400);
+    expect(json.code).toBe("VALIDATION_FAILED");
+    expect(json.message).toBe("workflow rule is invalid");
+    const issue = json.details.issues.find((item) => item.code === "UNKNOWN_EDGE_TARGET");
+    expect(issue).toBeDefined();
+    expect(issue?.path).toBe("flow.edges[0].to");
+    expect(typeof issue?.message).toBe("string");
+    expect(issue?.nodeId).toBe("ghost");
+  });
+
+  test("结构非法（actions + flow 同时给）→ 400 且 issues 指到字段", async () => {
+    const { status, json } = await call<{
+      code: string;
+      details: { issues: Array<{ path: string; code: string }> };
+    }>("POST", "/api/workflows/validate", {
+      ...ruleBody({ id: "wf-bad-validate-schema" }),
+      flow: { steps: [{ id: "done", type: "end" }], edges: [{ from: "trigger", to: "done" }] },
+    });
+    expect(status).toBe(400);
+    expect(json.code).toBe("VALIDATION_FAILED");
+    expect(json.details.issues.some((issue) => issue.path === "actions")).toBe(true);
+    expect(json.details.issues[0]?.code).toBe("SCHEMA_VALIDATION_FAILED");
+  });
+
+  test("未知字段 → 400；GET /api/workflows/validate 是 405（字面量优先）", async () => {
+    const unknown = await call("POST", "/api/workflows/validate", {
+      ...ruleBody({ id: "wf-validate-unknown" }),
+      secret: "x",
+    });
+    expect(unknown.status).toBe(400);
+    expect((unknown.json as { code: string }).code).toBe("VALIDATION_FAILED");
+    expect(
+      (
+        unknown.json as {
+          details: { unsupportedFields: string[]; allowedFields: string[] };
+        }
+      ).details,
+    ).toEqual({
+      unsupportedFields: ["secret"],
+      allowedFields: [
+        "id",
+        "name",
+        "description",
+        "enabled",
+        "productId",
+        "deviceId",
+        "trigger",
+        "conditions",
+        "actions",
+        "flow",
+        "allowedTools",
+        "allowedSkills",
+        "ignoreWorkflowEvents",
+        "minTriggerIntervalMs",
+      ],
+    });
+
+    const wrongMethod = await call("GET", "/api/workflows/validate");
+    expect(wrongMethod.status).toBe(405);
+    expect(wrongMethod.headers.get("allow")).toBe("POST");
+  });
+});
+
 describe("启停与手动触发", () => {
   test("POST /api/workflows/:id/enable 启停", async () => {
     const { status, json } = await call<{ workflow: Record<string, unknown> }>(

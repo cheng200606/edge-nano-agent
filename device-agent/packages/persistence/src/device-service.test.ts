@@ -87,6 +87,22 @@ describe("产品 CRUD", () => {
   });
 });
 
+describe("产品版本历史", () => {
+  test("listProductVersions 按 version 降序，产品不存在返回 undefined", () => {
+    svc.upsertProduct({ id: "p-versions", name: "版本测试" });
+    expect(svc.listProductVersions("p-versions")).toEqual([]);
+
+    svc.publishProduct("p-versions", "v2");
+    svc.publishProduct("p-versions", "v3");
+    const versions = svc.listProductVersions("p-versions");
+    expect(versions?.map((row) => row.version)).toEqual([3, 2]);
+    expect(versions?.[0]?.note).toBe("v3");
+    expect(versions?.[1]?.note).toBe("v2");
+    expect(svc.listProductVersions("p-versions", 1)).toHaveLength(1);
+    expect(svc.listProductVersions("no-such-product")).toBeUndefined();
+  });
+});
+
 describe("设备注册幂等", () => {
   test("首次注册 created=true", () => {
     const r = svc.registerDevice("dev-1", "p1", { fw: "1.0" });
@@ -160,6 +176,42 @@ describe("事件与游标分页", () => {
     expect(page2).toHaveLength(5);
     const overlap = page1.filter((a) => page2.some((b) => b.id === a.id));
     expect(overlap).toHaveLength(0);
+  });
+
+  test("listDeviceEventsAfter 只返回 id > afterId 的升序行，且按产品/设备过滤", () => {
+    svc.upsertProduct({ id: "p-events-after", name: "after" });
+    svc.upsertProduct({ id: "p-events-empty", name: "empty" });
+    svc.registerDevice("dev-after-a", "p-events-after");
+    svc.registerDevice("dev-after-b", "p-events-after");
+
+    const base = svc.logEvent({
+      productId: "p-events-after",
+      deviceId: "dev-after-a",
+      type: "telemetry",
+    });
+    const a = svc.logEvent({
+      productId: "p-events-after",
+      deviceId: "dev-after-a",
+      type: "telemetry",
+    });
+    // 别的产品的事件不能混进来（id 恰好夹在 a 和 b 之间）
+    svc.logEvent({ productId: "p1", deviceId: "dev-1", type: "telemetry" });
+    const b = svc.logEvent({
+      productId: "p-events-after",
+      deviceId: "dev-after-b",
+      type: "telemetry",
+    });
+
+    const all = svc.listDeviceEventsAfter("p-events-after", undefined, base, 100);
+    expect(all.map((row) => row.id)).toEqual([a, b]);
+    expect(all.every((row) => row.id > base)).toBe(true);
+
+    const onlyA = svc.listDeviceEventsAfter("p-events-after", "dev-after-a", base, 100);
+    expect(onlyA.map((row) => row.id)).toEqual([a]);
+
+    expect(svc.getMaxDeviceEventId("p-events-after")).toBe(b);
+    expect(svc.getMaxDeviceEventId("p-events-after", "dev-after-a")).toBe(a);
+    expect(svc.getMaxDeviceEventId("p-events-empty")).toBe(0);
   });
 
   test("cleanupDeviceEvents 只删过期数据", () => {

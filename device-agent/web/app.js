@@ -20,6 +20,7 @@
   const API = "/api";
   const THEME_KEY = "device-agent-theme";
   const PRODUCT_KEY = "device-agent-product";
+  const DEVICE_KEY = "device-agent-device";
   const SSE_MAX_ATTEMPTS = 5;
   const SSE_BATCH_MS = 100;
   const SSE_FEED_MAX = 200;
@@ -76,10 +77,13 @@
     timers: [],
     timersSse: null,
     sseFeed: null,
+    eventsSse: null,
+    eventFlushTimer: null,
   };
   let pollTimer = null;
   let clockTimer = null;
   let chartTimer = null;
+  let logTimer = null;
   let modalEl = null;
   let modalResolve = null;
 
@@ -841,6 +845,7 @@
 
     bindOnce();
     renderProductSelect();
+    renderDeviceSelect();
     status("就绪");
     if (clockTimer) clearInterval(clockTimer);
     clockTimer = setInterval(() => {
@@ -893,8 +898,17 @@
       state.productId = event.target.value || null;
       state.sessionId = null;
       state.deviceId = null;
+      state.devices = [];
       if (state.productId) localStorage.setItem(PRODUCT_KEY, state.productId);
       else localStorage.removeItem(PRODUCT_KEY);
+      localStorage.removeItem(DEVICE_KEY);
+      renderRoute();
+    });
+
+    document.querySelector("#device-select").addEventListener("change", (event) => {
+      state.deviceId = event.target.value || null;
+      if (state.deviceId) localStorage.setItem(DEVICE_KEY, state.deviceId);
+      else localStorage.removeItem(DEVICE_KEY);
       renderRoute();
     });
 
@@ -914,6 +928,27 @@
       .map(
         (product) =>
           `<option value="${esc(product.id)}"${product.id === state.productId ? " selected" : ""}>${esc(product.name || product.id)}</option>`,
+      )
+      .join("");
+  }
+
+  function renderDeviceSelect() {
+    const select = document.querySelector("#device-select");
+    const wrap = document.querySelector("#device-select-wrap");
+    if (!select) return;
+    const devices = Array.isArray(state.devices) ? state.devices : [];
+    if (wrap) wrap.hidden = false;
+    if (devices.length === 0) {
+      select.innerHTML = '<option value="">（无设备）</option>';
+      select.disabled = true;
+      if (wrap) wrap.hidden = true;
+      return;
+    }
+    select.disabled = false;
+    select.innerHTML = devices
+      .map(
+        (device) =>
+          `<option value="${esc(device.id)}"${device.id === state.deviceId ? " selected" : ""}>${esc(device.id)}${device.status ? ` · ${esc(device.status)}` : ""}</option>`,
       )
       .join("");
   }
@@ -948,6 +983,10 @@
       clearInterval(chartTimer);
       chartTimer = null;
     }
+    if (logTimer) {
+      clearInterval(logTimer);
+      logTimer = null;
+    }
     if (state.timersSse) {
       state.timersSse.stop();
       state.timersSse = null;
@@ -959,6 +998,14 @@
         /* ignore */
       }
       state.sseFeed = null;
+    }
+    if (state.eventsSse) {
+      state.eventsSse.close();
+      state.eventsSse = null;
+    }
+    if (state.eventFlushTimer) {
+      clearTimeout(state.eventFlushTimer);
+      state.eventFlushTimer = null;
     }
     closeModal();
     if (!PAGES[location.pathname]) {
@@ -989,13 +1036,21 @@
   async function loadDevices() {
     if (!state.productId) {
       state.devices = [];
+      renderDeviceSelect();
       return [];
     }
     const data = await api(`/products/${encodeURIComponent(state.productId)}/devices`);
     state.devices = data.devices || data.items || [];
-    if (!state.devices.some((device) => device.id === state.deviceId)) {
+    const stored = localStorage.getItem(DEVICE_KEY);
+    const remembered = state.devices.find((device) => device.id === stored);
+    if (remembered) {
+      state.deviceId = remembered.id;
+    } else if (!state.devices.some((device) => device.id === state.deviceId)) {
       state.deviceId = state.devices[0]?.id || null;
     }
+    if (state.deviceId) localStorage.setItem(DEVICE_KEY, state.deviceId);
+    else localStorage.removeItem(DEVICE_KEY);
+    renderDeviceSelect();
     return state.devices;
   }
 
@@ -1088,9 +1143,9 @@
             "遥测趋势",
             currentDevice ? `${currentDevice.id} · 最近 ${CHART_LIMIT} 条遥测 · 优先 temp` : "当前产品还没有设备",
             `<div class="chart-host" id="telemetry-chart">${currentDevice ? '<div class="empty">加载中…</div>' : empty("没有设备可绘制")}</div>`,
-            { actions: '<button class="ghost" id="chart-refresh">刷新图表</button>', subId: "chart-sub" },
+            { actions: '<label class="select-wrap"><span>字段</span><select id="chart-field"><option value="">自动</option></select></label><label class="select-wrap"><span>窗口</span><select id="chart-window"><option value="0">全部</option><option value="300000">5 分钟</option><option value="3600000">1 小时</option><option value="86400000">24 小时</option></select></label><button class="ghost" id="chart-refresh">刷新图表</button>', subId: "chart-sub" },
           )}
-          ${panel("事件流", "最新 12 条（3 秒轮询）", '<div class="event-list" id="event-list">' + empty("加载中…") + "</div>", { flush: true })}
+          ${panel("事件流", "SSE 实时（断线自动重连；不可用时降级 3 秒轮询）", '<div class="event-list" id="event-list">' + empty("加载中…") + "</div>", { flush: true })}
         </div>
         ${panel(
           "对话",
@@ -1124,13 +1179,16 @@
     view.querySelectorAll("[data-chart-device]").forEach((button) => {
       button.addEventListener("click", async () => {
         state.deviceId = button.dataset.chartDevice;
+        if (state.deviceId) localStorage.setItem(DEVICE_KEY, state.deviceId);
+        renderDeviceSelect();
         const sub = view.querySelector("#chart-sub");
         if (sub) sub.textContent = `${state.deviceId} · 最近 ${CHART_LIMIT} 条遥测 · 优先 temp`;
         await loadTelemetry(view, { silent: false });
         const events = view.querySelector("#event-list");
         if (events) events.innerHTML = empty("加载中…");
         if (pollTimer) clearInterval(pollTimer);
-        startEventPoll(view);
+        stopEventStream();
+        startEventStream(view);
       });
     });
 
@@ -1145,9 +1203,11 @@
     if (chartRefresh) {
       chartRefresh.addEventListener("click", () => loadTelemetry(view, { silent: false }));
     }
+    view.querySelector("#chart-field")?.addEventListener("change", () => loadTelemetry(view, { silent: false }));
+    view.querySelector("#chart-window")?.addEventListener("change", () => loadTelemetry(view, { silent: false }));
 
     bindChat(view);
-    startEventPoll(view);
+    startEventStream(view);
     if (currentDevice) {
       await loadTelemetry(view, { silent: false });
       chartTimer = setInterval(() => {
@@ -1302,6 +1362,141 @@
     });
   }
 
+  function stopEventStream() {
+    if (state.eventsSse) {
+      state.eventsSse.close();
+      state.eventsSse = null;
+    }
+    if (state.eventFlushTimer) {
+      clearTimeout(state.eventFlushTimer);
+      state.eventFlushTimer = null;
+    }
+  }
+
+  function eventRowHtml(event) {
+    const type = event.type || "event";
+    const tone = type === "alarm" || type === "error" ? type : "";
+    return `<div class="event"><span class="time">${esc(fmtClock(event.occurredAt || event.createdAt))}</span><span class="type ${tone}">${esc(type)}</span><span class="mono muted">${esc(short(JSON.stringify(event.detail || {}), 90))}</span></div>`;
+  }
+
+  async function startEventStream(view) {
+    const list = view.querySelector("#event-list");
+    if (!list || !state.productId || !state.deviceId) {
+      if (list) list.innerHTML = empty("没有可观察的设备。");
+      return;
+    }
+    const productId = state.productId;
+    const deviceId = state.deviceId;
+    const buffer = [];
+    const seen = new Set();
+    let cursor = 0;
+    let stopped = false;
+    let attempts = 0;
+
+    const render = () => {
+      if (stopped || !document.body.contains(list)) return;
+      if (buffer.length === 0) {
+        list.innerHTML = empty("暂时没有事件。");
+        return;
+      }
+      buffer.sort((a, b) => Number(b.id) - Number(a.id));
+      const html = buffer
+        .slice(0, 50)
+        .map((event) => eventRowHtml(event))
+        .join("");
+      if (list.innerHTML !== html) list.innerHTML = html;
+    };
+    const schedule = () => {
+      if (state.eventFlushTimer) return;
+      state.eventFlushTimer = setTimeout(() => {
+        state.eventFlushTimer = null;
+        render();
+      }, 120);
+    };
+    const add = (event) => {
+      if (!event || seen.has(event.id)) return;
+      seen.add(event.id);
+      buffer.push(event);
+      if (buffer.length > 200) buffer.shift();
+      if (Number.isFinite(Number(event.id)) && Number(event.id) > cursor) {
+        cursor = Number(event.id);
+      }
+      schedule();
+    };
+
+    try {
+      const raw = await api(
+        `/products/${encodeURIComponent(productId)}/devices/${encodeURIComponent(deviceId)}/events?limit=20`,
+      );
+      const seed = Array.isArray(raw) ? raw : raw.items || raw.events || [];
+      for (const event of seed) add(event);
+      render();
+    } catch {
+      // 首屏失败不阻塞 SSE；后续事件仍可能到达
+    }
+    if (stopped || !document.body.contains(list)) return;
+
+    const fallback = (reason) => {
+      if (stopped) return;
+      stopped = true;
+      stopEventStream();
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      const sub = list.closest(".panel")?.querySelector(".panel-head .sub");
+      if (sub) sub.textContent = `轮询 3 秒（${reason}）`;
+      startEventPoll(view);
+    };
+
+    const connect = () => {
+      if (stopped) return;
+      if (typeof EventSource !== "function") {
+        fallback("浏览器不支持 SSE");
+        return;
+      }
+      const params = new URLSearchParams({ productId, deviceId });
+      if (cursor > 0) params.set("since", String(cursor));
+      let source;
+      try {
+        source = new EventSource(`${API}/device-events/stream?${params.toString()}`);
+      } catch {
+        fallback("SSE 连接失败");
+        return;
+      }
+      state.eventsSse = source;
+      source.addEventListener("ready", (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          if (Number.isFinite(Number(data.cursor)) && Number(data.cursor) > cursor) {
+            cursor = Number(data.cursor);
+          }
+        } catch {
+          /* ignore malformed ready frame */
+        }
+      });
+      source.addEventListener("device_event", (event) => {
+        try {
+          add(JSON.parse(event.data));
+        } catch {
+          /* ignore malformed event frame */
+        }
+      });
+      source.onerror = () => {
+        source.close();
+        if (state.eventsSse === source) state.eventsSse = null;
+        if (stopped) return;
+        if (attempts < 3) {
+          attempts += 1;
+          setTimeout(connect, attempts * 1000);
+        } else {
+          fallback("SSE 重连失败");
+        }
+      };
+    };
+    connect();
+  }
+
   function startEventPoll(view) {
     const list = view.querySelector("#event-list");
     if (!list || !state.productId || !state.deviceId) {
@@ -1320,14 +1515,7 @@
           list.innerHTML = empty("暂时没有事件。");
           return;
         }
-        list.innerHTML = events
-          .slice(0, 12)
-          .map((event) => {
-            const type = event.type || "event";
-            const tone = type === "alarm" || type === "error" ? type : "";
-            return `<div class="event"><span class="time">${esc(fmtClock(event.occurredAt || event.createdAt))}</span><span class="type ${tone}">${esc(type)}</span><span class="mono muted">${esc(short(JSON.stringify(event.detail || {}), 90))}</span></div>`;
-          })
-          .join("");
+        list.innerHTML = events.slice(0, 12).map((event) => eventRowHtml(event)).join("");
       } catch (error) {
         if (document.body.contains(list)) list.innerHTML = errorBox(error);
       }
@@ -1358,7 +1546,7 @@
     return null;
   }
 
-  function extractTelemetry(raw) {
+  function extractTelemetry(raw, preferredField = "", windowMs = 0) {
     const events = Array.isArray(raw) ? raw : asArray(raw.items);
     const rows = [];
     for (const event of events) {
@@ -1368,33 +1556,28 @@
       const values = objectValue(detail.values);
       const payload = objectValue(detail.payload);
       const source = Object.keys(values).length > 0 ? values : Object.keys(payload).length > 0 ? payload : detail;
-      let field = null;
-      let value = null;
-      const temp = numericValue(source.temp);
-      if (temp !== null) {
-        field = "temp";
-        value = temp;
-      } else {
-        for (const [key, candidate] of Object.entries(source)) {
-          const numeric = numericValue(candidate);
-          if (numeric !== null) {
-            field = key;
-            value = numeric;
-            break;
-          }
-        }
+      for (const [key, candidate] of Object.entries(source)) {
+        const numeric = numericValue(candidate);
+        if (numeric === null) continue;
+        const time = Number(event.occurredAt ?? detail.ts ?? event.createdAt ?? Date.now());
+        rows.push({ t: Number.isFinite(time) ? time : Date.now(), v: numeric, field: key });
       }
-      if (field === null || value === null) continue;
-      const time = Number(event.occurredAt ?? detail.ts ?? event.createdAt ?? Date.now());
-      rows.push({ t: Number.isFinite(time) ? time : Date.now(), v: value, field });
     }
-    const hasTemp = rows.some((row) => row.field === "temp");
-    const chosen = hasTemp ? "temp" : rows[0]?.field || null;
-    const samples = rows
+    const available = Array.from(new Set(rows.map((row) => row.field)));
+    const chosen =
+      preferredField && available.includes(preferredField)
+        ? preferredField
+        : available.includes("temp")
+          ? "temp"
+          : (available[0] ?? null);
+    let samples = rows
       .filter((row) => row.field === chosen)
-      .sort((a, b) => a.t - b.t)
-      .slice(-CHART_LIMIT);
-    return { samples, field: chosen };
+      .sort((a, b) => a.t - b.t);
+    if (windowMs > 0) {
+      const cutoff = Date.now() - windowMs;
+      samples = samples.filter((sample) => sample.t >= cutoff);
+    }
+    return { samples: samples.slice(-CHART_LIMIT), field: chosen, available };
   }
 
   function niceStep(range, target) {
@@ -1592,11 +1775,27 @@
         `/products/${encodeURIComponent(state.productId)}/devices/${encodeURIComponent(state.deviceId)}/metrics?limit=${CHART_LIMIT}`,
       );
       if (!document.body.contains(host)) return;
-      const { samples, field } = extractTelemetry(raw);
+      const fieldSelect = view.querySelector("#chart-field");
+      const windowSelect = view.querySelector("#chart-window");
+      const windowMs = Number(windowSelect?.value || 0);
+      const { samples, field, available } = extractTelemetry(raw, fieldSelect?.value || "", windowMs);
+      if (fieldSelect) {
+        const previous = fieldSelect.value;
+        fieldSelect.innerHTML =
+          '<option value="">自动</option>' +
+          available
+            .map((name) => `<option value="${esc(name)}"${name === previous ? " selected" : ""}>${esc(name)}</option>`)
+            .join("");
+        if (available.includes(previous)) fieldSelect.value = previous;
+      }
+      const sub = view.querySelector("#chart-sub");
+      const windowLabel =
+        windowMs === 300000 ? "近 5 分钟" : windowMs === 3600000 ? "近 1 小时" : windowMs === 86400000 ? "近 24 小时" : "全部";
+      if (sub) sub.textContent = `${state.deviceId} · ${field || "—"} · ${windowLabel} · ${samples.length} 点`;
       if (samples.length === 0) {
         host.innerHTML = richEmpty(
-          "该设备还没有遥测数据",
-          "设备上报 temp（或任意数值字段）后，这里会自动出现折线；没有 temp 时取第一个数值字段。",
+          "该窗口内没有遥测数据",
+          "设备上报 temp（或任意数值字段）后，这里会自动出现折线；可换字段或时间窗，或点“刷新图表”。",
         );
         return;
       }
@@ -2134,6 +2333,85 @@
 
   // ------------------------------------------------------------------ 创建产品
 
+  async function streamPromptTask(kind, message, onEvent) {
+    const res = await fetch(`${API}/chat`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ promptTask: kind, tools: "none", ...(message ? { message } : {}) }),
+    });
+    if (res.status === 401) {
+      goLogin();
+      throw new ApiError(401, "UNAUTHORIZED", "登录已失效");
+    }
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new ApiError(
+        res.status,
+        body.code || `HTTP_${res.status}`,
+        body.message || res.statusText,
+      );
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let index = buffer.indexOf("\n\n");
+      while (index >= 0) {
+        const frame = buffer.slice(0, index);
+        buffer = buffer.slice(index + 2);
+        const dataLine = (frame.match(/^data: (.+)$/m) || [])[1];
+        if (dataLine) {
+          let event = null;
+          try {
+            event = JSON.parse(dataLine);
+          } catch {
+            event = null;
+          }
+          if (event) onEvent(event);
+        }
+        index = buffer.indexOf("\n\n");
+      }
+    }
+  }
+
+  function extractJsonObject(text) {
+    const cleaned = String(text || "").replace(/```(?:json)?/gi, "").trim();
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start < 0 || end <= start) return null;
+    try {
+      const parsed = JSON.parse(cleaned.slice(start, end + 1));
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function slugifyProductId(name) {
+    return String(name || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, "")
+      .slice(0, 64);
+  }
+
+  function renderSpecIssues(node, issues) {
+    if (issues.length === 0) {
+      node.innerHTML = '<div class="notice">DeviceSpec 校验通过。</div>';
+      return;
+    }
+    node.innerHTML = `<div class="error-box"><div><strong>${issues.length} 条校验错误</strong></div><ul>${issues
+      .map(
+        (issue) =>
+          `<li><span class="badge-code">${esc(issue.path || "<root>")}</span> ${esc(issue.message || "")}</li>`,
+      )
+      .join("")}</ul></div>`;
+  }
+
   async function renderCreate(view) {
     const sample = {
       name: "demo-sensor",
@@ -2147,38 +2425,152 @@
       "创建产品",
       "id 会进入 MQTT 主题，只允许字母、数字、下划线与连字符",
       `<form class="form" id="create-form">
+        <div class="ai-box">
+          <label class="field"><span>用一句话描述设备（可选：AI 生成 DeviceSpec）</span><textarea id="create-ai-prompt" rows="3" placeholder="例如：一个带温度传感器和制冷/制热模式的空调"></textarea></label>
+          <div class="row"><button type="button" class="ghost" id="create-ai">AI 生成 DeviceSpec</button><span class="muted" id="create-ai-status">提示词任务 device.modeling（tools=none）</span></div>
+          <pre class="json" id="create-ai-output" hidden></pre>
+        </div>
         <label class="field"><span>产品 ID</span><input name="id" placeholder="demo-sensor" required /></label>
         <label class="field"><span>名称</span><input name="name" placeholder="演示传感器" /></label>
         <label class="field"><span>描述</span><input name="description" placeholder="可选" /></label>
-        <label class="field"><span>DeviceSpec（JSON）</span><textarea name="deviceSpec" spellcheck="false" rows="14">${esc(JSON.stringify(sample, null, 2))}</textarea></label>
+        <label class="field"><span>DeviceSpec（JSON）</span><textarea name="deviceSpec" id="create-spec" spellcheck="false" rows="14">${esc(JSON.stringify(sample, null, 2))}</textarea></label>
+        <div id="create-issues"></div>
         <div id="create-error"></div>
-        <div class="row"><button class="primary" type="submit">保存</button><span class="muted">保存后可继续注册设备或直接对话</span></div>
+        <div class="row"><button class="primary" type="submit">保存</button><button type="button" class="ghost" id="create-validate">校验 DeviceSpec</button><span class="muted">保存前会先做服务端校验；错误按字段路径列出</span></div>
       </form>`,
     );
     const form = view.querySelector("#create-form");
+    const specInput = view.querySelector("#create-spec");
+    const issuesNode = view.querySelector("#create-issues");
+    const aiButton = view.querySelector("#create-ai");
+    const aiStatus = view.querySelector("#create-ai-status");
+    const aiOutput = view.querySelector("#create-ai-output");
+
+    const parseSpec = () => {
+      try {
+        return { spec: JSON.parse(String(specInput.value || "{}")), error: null };
+      } catch {
+        return { spec: null, error: new ApiError(400, "INVALID_JSON", "DeviceSpec 不是合法 JSON") };
+      }
+    };
+
+    const validateSpec = async (quiet = false) => {
+      issuesNode.innerHTML = "";
+      const parsed = parseSpec();
+      if (!parsed.spec) {
+        issuesNode.innerHTML = errorBox(parsed.error);
+        if (!quiet) toast("INVALID_JSON: DeviceSpec 不是合法 JSON", "error");
+        return { ok: false, issues: [] };
+      }
+      try {
+        const result = await api("/products/validate", {
+          method: "POST",
+          body: { deviceSpec: parsed.spec },
+        });
+        const issues = Array.isArray(result.issues) ? result.issues : [];
+        renderSpecIssues(issuesNode, result.ok ? [] : issues);
+        if (!quiet) toast(result.ok ? "DeviceSpec 校验通过" : `发现 ${issues.length} 条校验错误`, result.ok ? "success" : "error");
+        return result;
+      } catch (error) {
+        // 旧网关或尚未接线时降级为“语法检查”，不把创建流程卡死
+        if (error.status === 404 || error.status === 405 || error.status === 501) {
+          issuesNode.innerHTML =
+            '<div class="notice">服务端校验接口未接线；当前只做了 JSON 语法检查。</div>';
+          if (!quiet) toast("JSON 语法有效（服务端校验未接线）", "success");
+          return { ok: true, issues: [] };
+        }
+        throw error;
+      }
+    };
+
+    aiButton.addEventListener("click", async () => {
+      const prompt = view.querySelector("#create-ai-prompt").value.trim();
+      if (!prompt) {
+        toast("先写一句设备描述，再让 AI 生成", "error");
+        return;
+      }
+      aiButton.disabled = true;
+      aiStatus.textContent = "生成中…";
+      aiOutput.hidden = false;
+      aiOutput.textContent = "";
+      let text = "";
+      try {
+        await streamPromptTask("device.modeling", prompt, (event) => {
+          if (event.kind === "delta" && typeof event.text === "string") {
+            text += event.text;
+            aiOutput.textContent = text;
+            aiOutput.scrollTop = aiOutput.scrollHeight;
+          } else if (event.kind === "error") {
+            throw new ApiError(
+              400,
+              event.errorCode || "PROMPT_TASK_FAILED",
+              event.text || "提示词任务失败",
+            );
+          }
+        });
+        const generated = extractJsonObject(text);
+        if (!generated) {
+          aiStatus.textContent = "模型没有返回 JSON；请换真实模型，或直接手填 DeviceSpec";
+          aiOutput.hidden = false;
+          aiOutput.textContent = text || "（模型没有输出）";
+          toast("modeling_failed: 模型没有返回 JSON", "error");
+          return;
+        }
+        const name = typeof generated.name === "string" ? generated.name : "";
+        const id = slugifyProductId(name) || `device-${Date.now().toString(36)}`;
+        form.querySelector('[name="id"]').value = id;
+        form.querySelector('[name="name"]').value = name || id;
+        form.querySelector('[name="deviceSpec"]').value = JSON.stringify(generated, null, 2);
+        aiStatus.textContent = "已生成 DeviceSpec，点击“校验 DeviceSpec”确认";
+        toast("DeviceSpec 已生成", "success");
+        await validateSpec(true);
+      } catch (error) {
+        aiStatus.textContent =
+          error instanceof ApiError ? `${error.code}: ${error.message}` : String(error);
+        failToast(error);
+      } finally {
+        aiButton.disabled = false;
+      }
+    });
+
+    view.querySelector("#create-validate").addEventListener("click", async () => {
+      try {
+        await validateSpec();
+      } catch (error) {
+        issuesNode.innerHTML = errorBox(error);
+        failToast(error);
+      }
+    });
+
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const errorNode = view.querySelector("#create-error");
       errorNode.innerHTML = "";
-      const data = new FormData(form);
-      let deviceSpec;
-      try {
-        deviceSpec = JSON.parse(String(data.get("deviceSpec") || "{}"));
-      } catch {
-        errorNode.innerHTML = errorBox(new ApiError(400, "INVALID_JSON", "DeviceSpec 不是合法 JSON"));
+      const parsed = parseSpec();
+      if (!parsed.spec) {
+        errorNode.innerHTML = errorBox(parsed.error);
         toast("INVALID_JSON: DeviceSpec 不是合法 JSON", "error");
         return;
       }
       const submit = form.querySelector("button[type=submit]");
       submit.disabled = true;
       try {
+        const check = await validateSpec(true);
+        if (check && check.ok === false) {
+          errorNode.innerHTML =
+            '<div class="notice">先修正上面的 DeviceSpec 校验错误，再保存。</div>';
+          toast("DeviceSpec 未通过校验，已阻止保存", "error");
+          submit.disabled = false;
+          return;
+        }
+        const data = new FormData(form);
         await api("/products", {
           method: "POST",
           body: {
             id: data.get("id"),
             name: data.get("name") || data.get("id"),
             description: data.get("description") || "",
-            deviceSpec,
+            deviceSpec: parsed.spec,
           },
         });
         toast("产品已创建", "success");
@@ -2186,6 +2578,7 @@
         state.productId = String(data.get("id"));
         state.deviceId = null;
         localStorage.setItem(PRODUCT_KEY, state.productId);
+        localStorage.removeItem(DEVICE_KEY);
         navigate("/workspace/devices");
       } catch (error) {
         errorNode.innerHTML = errorBox(error);
@@ -2227,6 +2620,443 @@
 
   // ------------------------------------------------------------------ 工作流
 
+  const WORKFLOW_NODE_TYPES = ["action", "switch", "join", "agent", "decision", "end"];
+  const WORKFLOW_NODE_LABELS = {
+    action: "动作",
+    switch: "分支",
+    join: "汇合",
+    agent: "Agent",
+    decision: "决策",
+    end: "结束",
+  };
+
+  function defaultWorkflowNode(type, id) {
+    switch (type) {
+      case "switch":
+        return {
+          id,
+          type: "switch",
+          cases: [
+            {
+              port: "hot",
+              conditions: [{ path: "payload.temp", op: "gt", value: 40 }],
+            },
+          ],
+          defaultPort: "cool",
+        };
+      case "join":
+        return { id, type: "join", mode: "all" };
+      case "agent":
+        return { id, type: "agent", agent: { instruction: "根据事件内容决定下一步动作。" } };
+      case "decision":
+        return {
+          id,
+          type: "decision",
+          decision: { question: "是否继续执行？", choices: { yes: "继续", no: "停止" } },
+        };
+      case "end":
+        return { id, type: "end" };
+      default:
+        return { id, type: "action", action: SAMPLE_ACTION };
+    }
+  }
+
+  function bindWorkflowCanvas(root) {
+    const canvas = root.querySelector("#wf-canvas");
+    const textarea = root.querySelector('[data-path="flow"]');
+    const issuesNode = root.querySelector("#wf-canvas-issues");
+    const editor = root.querySelector("#wf-node-editor");
+    if (!canvas || !textarea || !issuesNode || !editor) return;
+
+    const state = { flow: null, positions: {}, selectedId: null, dragging: null };
+    const editorTitle = root.querySelector("#wf-node-title");
+    const editorJson = root.querySelector("#wf-node-json");
+    const applyNode = root.querySelector("#wf-node-apply");
+    const deleteNode = root.querySelector("#wf-node-delete");
+
+    const readFlow = () => {
+      let parsed;
+      try {
+        parsed = JSON.parse(textarea.value || "{}");
+      } catch (error) {
+        throw new ApiError(400, "INVALID_FLOW", `flow 不是合法 JSON：${error.message}`);
+      }
+      if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.steps) || !Array.isArray(parsed.edges)) {
+        throw new ApiError(400, "INVALID_FLOW", "flow 必须包含 steps 与 edges 两个数组");
+      }
+      return parsed;
+    };
+    const writeFlow = () => {
+      textarea.value = JSON.stringify(state.flow, null, 2);
+    };
+    const nodeSummary = (node) => {
+      if (!node || typeof node !== "object") return "";
+      if (node.type === "action") {
+        const action = node.action || {};
+        return `${action.type || "action"}${action.command ? ` · ${action.command}` : ""}${action.message ? ` · ${short(action.message, 48)}` : ""}`;
+      }
+      if (node.type === "switch") return `${(node.cases || []).length} 个分支 · default ${node.defaultPort || "—"}`;
+      if (node.type === "join") return `mode=${node.mode || "all"}`;
+      if (node.type === "agent") return short((node.agent || {}).instruction || "", 52);
+      if (node.type === "decision") return short((node.decision || {}).question || "", 52);
+      return node.type;
+    };
+
+    const ensurePositions = () => {
+      state.positions.trigger ||= { x: 40, y: 20 };
+      const cols = 3;
+      state.flow.steps.forEach((step, index) => {
+        if (state.positions[step.id]) return;
+        state.positions[step.id] = {
+          x: 40 + (index % cols) * 250,
+          y: 130 + Math.floor(index / cols) * 130,
+        };
+      });
+      for (const id of Object.keys(state.positions)) {
+        if (id !== "trigger" && !state.flow.steps.some((step) => step.id === id)) {
+          delete state.positions[id];
+        }
+      }
+    };
+
+    const nodeCenter = (id) => {
+      const position = state.positions[id];
+      if (!position) return null;
+      return { x: position.x + 100, y: position.y + 40 };
+    };
+
+    const renderEdges = () => {
+      const svg = canvas.querySelector("svg.wf-edges");
+      if (!svg || !state.flow) return;
+      const width = Number.parseFloat(canvas.style.width || "900");
+      const height = Number.parseFloat(canvas.style.height || "460");
+      const paths = [];
+      state.flow.edges.forEach((edge, index) => {
+        const from = nodeCenter(edge.from);
+        const to = nodeCenter(edge.to);
+        if (!from || !to) return;
+        const midY = (from.y + to.y) / 2;
+        const d = `M ${from.x} ${from.y} C ${from.x} ${midY}, ${to.x} ${midY}, ${to.x} ${to.y}`;
+        const label = edge.sourcePort ? `<text x="${(from.x + to.x) / 2}" y="${(midY - 4)}" class="wf-edge-label">${esc(edge.sourcePort)}</text>` : "";
+        paths.push(
+          `<path d="${d}" class="wf-edge" data-edge-index="${index}" marker-end="url(#wf-arrow)"></path>${label}`,
+        );
+      });
+      svg.setAttribute("width", String(width));
+      svg.setAttribute("height", String(height));
+      svg.innerHTML = `<defs><marker id="wf-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="currentColor"></path></marker></defs>${paths.join("")}`;
+
+      const edgeList = root.querySelector("#wf-edge-list");
+      if (edgeList) {
+        edgeList.innerHTML = state.flow.edges.length
+          ? state.flow.edges
+              .map(
+                (edge, index) =>
+                  `<div class="wf-edge-item"><span>${esc(edge.from)} → ${esc(edge.to)}${edge.sourcePort ? ` [${esc(edge.sourcePort)}]` : ""}</span><button type="button" class="mini danger" data-edge-delete="${index}">删除</button></div>`,
+              )
+              .join("")
+          : '<span class="muted small">还没有连线</span>';
+        edgeList.querySelectorAll("[data-edge-delete]").forEach((button) => {
+          button.addEventListener("click", () => {
+            state.flow.edges.splice(Number(button.dataset.edgeDelete), 1);
+            writeFlow();
+            render();
+          });
+        });
+      }
+    };
+
+    const renderEdgeControls = () => {
+      const from = root.querySelector("#wf-edge-from");
+      const to = root.querySelector("#wf-edge-to");
+      if (!from || !to) return;
+      const options = ["trigger", ...state.flow.steps.map((step) => step.id)];
+      const previousFrom = from.value;
+      const previousTo = to.value;
+      from.innerHTML = options
+        .map((id) => `<option value="${esc(id)}"${id === previousFrom ? " selected" : ""}>${esc(id)}</option>`)
+        .join("");
+      to.innerHTML = state.flow.steps.length
+        ? state.flow.steps
+            .map((step) => `<option value="${esc(step.id)}"${step.id === previousTo ? " selected" : ""}>${esc(step.id)}</option>`)
+            .join("")
+        : '<option value="">（先添加节点）</option>';
+    };
+
+    const render = () => {
+      if (!state.flow) return;
+      ensurePositions();
+      const width = Math.max(
+        900,
+        ...Object.values(state.positions).map((position) => position.x + 240),
+      );
+      const height = Math.max(
+        460,
+        ...Object.values(state.positions).map((position) => position.y + 150),
+      );
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+      const trigger = `<div class="wf-node trigger" data-node-id="trigger" style="left:${state.positions.trigger.x}px;top:${state.positions.trigger.y}px"><div class="wf-node-head"><span class="wf-node-id">trigger</span><span class="wf-node-type">事件入口</span></div><div class="wf-node-summary">规则触发器（事件 / 遥测 / 上下线）</div></div>`;
+      const steps = state.flow.steps
+        .map((step) => {
+          const position = state.positions[step.id];
+          return `<div class="wf-node type-${esc(step.type)}" data-node-id="${esc(step.id)}" style="left:${position.x}px;top:${position.y}px"><div class="wf-node-head"><span class="wf-node-id">${esc(step.id)}</span><span class="wf-node-type">${esc(WORKFLOW_NODE_LABELS[step.type] || step.type)}</span></div><div class="wf-node-summary">${esc(nodeSummary(step))}</div></div>`;
+        })
+        .join("");
+      canvas.innerHTML = `<svg class="wf-edges" aria-hidden="true"></svg>${trigger}${steps}`;
+      renderEdges();
+      renderEdgeControls();
+      canvas.querySelectorAll(".wf-node").forEach((node) => {
+        node.addEventListener("click", () => {
+          if (state.dragging?.moved) return;
+          selectNode(node.dataset.nodeId);
+        });
+        node.addEventListener("pointerdown", (event) => {
+          if (event.button !== 0) return;
+          const id = node.dataset.nodeId;
+          const start = state.positions[id];
+          if (!start) return;
+          selectNode(id);
+          node.setPointerCapture?.(event.pointerId);
+          state.dragging = {
+            id,
+            startX: event.clientX,
+            startY: event.clientY,
+            originX: start.x,
+            originY: start.y,
+            moved: false,
+          };
+          const move = (moveEvent) => {
+            const dragging = state.dragging;
+            if (!dragging || dragging.id !== id) return;
+            const dx = moveEvent.clientX - dragging.startX;
+            const dy = moveEvent.clientY - dragging.startY;
+            if (Math.abs(dx) + Math.abs(dy) > 3) dragging.moved = true;
+            const position = state.positions[id];
+            position.x = Math.max(0, dragging.originX + dx);
+            position.y = Math.max(0, dragging.originY + dy);
+            node.style.left = `${position.x}px`;
+            node.style.top = `${position.y}px`;
+            renderEdges();
+          };
+          const up = () => {
+            window.removeEventListener("pointermove", move);
+            window.removeEventListener("pointerup", up);
+            if (state.dragging?.id === id) setTimeout(() => (state.dragging = null), 0);
+          };
+          window.addEventListener("pointermove", move);
+          window.addEventListener("pointerup", up);
+        });
+      });
+      if (state.selectedId) selectNode(state.selectedId);
+      else {
+        editor.hidden = true;
+      }
+    };
+
+    const selectNode = (id) => {
+      const step = state.flow.steps.find((item) => item.id === id);
+      if (id !== "trigger" && !step) return;
+      state.selectedId = id;
+      canvas.querySelectorAll(".wf-node").forEach((node) => {
+        node.classList.toggle("selected", node.dataset.nodeId === id);
+      });
+      editor.hidden = false;
+      if (id === "trigger") {
+        editorTitle.textContent = "trigger（隐式起点）";
+        editorJson.value = JSON.stringify({ id: "trigger", type: "trigger" }, null, 2);
+        editorJson.disabled = true;
+        applyNode.disabled = true;
+        deleteNode.hidden = true;
+        return;
+      }
+      editorTitle.textContent = `${id} · ${step.type}`;
+      editorJson.value = JSON.stringify(step, null, 2);
+      editorJson.disabled = false;
+      applyNode.disabled = false;
+      deleteNode.hidden = false;
+    };
+
+    const showIssues = (issues) => {
+      const list = Array.isArray(issues) ? issues : [];
+      issuesNode.innerHTML = list.length
+        ? `<div class="error-box"><div><strong>${list.length} 条图校验问题</strong></div><ul>${list
+            .map(
+              (issue) =>
+                `<li>${issue.nodeId ? `<button type="button" class="mini" data-issue-node="${esc(issue.nodeId)}">${esc(issue.nodeId)}</button> ` : ""}<span class="badge-code">${esc(issue.path || "<root>")}</span> ${esc(issue.message || "")}</li>`,
+            )
+            .join("")}</ul></div>`
+        : '<div class="notice">图结构本地校验通过；保存时服务端还会做六条图校验。</div>';
+      canvas.querySelectorAll(".wf-node").forEach((node) => {
+        node.classList.toggle(
+          "has-issue",
+          list.some((issue) => issue.nodeId && issue.nodeId === node.dataset.nodeId),
+        );
+      });
+      issuesNode.querySelectorAll("[data-issue-node]").forEach((button) => {
+        button.addEventListener("click", () => selectNode(button.dataset.issueNode));
+      });
+    };
+
+    const validateLocal = () => {
+      const issues = [];
+      const ids = new Set();
+      if (state.flow.steps.length === 0) {
+        issues.push({ code: "FLOW_EMPTY", path: "flow.steps", message: "至少需要一个节点" });
+      }
+      for (const step of state.flow.steps) {
+        if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(String(step.id || ""))) {
+          issues.push({ code: "INVALID_STEP_ID", path: "flow.steps", message: `非法节点 id：${step.id}`, nodeId: step.id });
+        } else if (step.id === "trigger") {
+          issues.push({ code: "RESERVED_STEP_ID", path: "flow.steps", message: "节点 id 不能是 trigger", nodeId: step.id });
+        } else if (ids.has(step.id)) {
+          issues.push({ code: "DUPLICATE_STEP_ID", path: "flow.steps", message: `节点 id 重复：${step.id}`, nodeId: step.id });
+        }
+        ids.add(step.id);
+        if (!WORKFLOW_NODE_TYPES.includes(step.type)) {
+          issues.push({ code: "INVALID_STEP_TYPE", path: "flow.steps", message: `未知节点类型：${step.type}`, nodeId: step.id });
+        }
+      }
+      for (const [index, edge] of state.flow.edges.entries()) {
+        if (edge.from !== "trigger" && !ids.has(edge.from)) {
+          issues.push({ code: "EDGE_FROM_MISSING", path: `flow.edges[${index}].from`, message: `起点不存在：${edge.from}` });
+        }
+        if (!ids.has(edge.to)) {
+          issues.push({ code: "EDGE_TO_MISSING", path: `flow.edges[${index}].to`, message: `终点不存在：${edge.to}` });
+        }
+        if (edge.from === edge.to) {
+          issues.push({ code: "EDGE_SELF_LOOP", path: `flow.edges[${index}]`, message: "不允许自环", nodeId: edge.to });
+        }
+      }
+      if (!state.flow.edges.some((edge) => edge.from === "trigger")) {
+        issues.push({ code: "NO_TRIGGER_EDGE", path: "flow.edges", message: "至少需要一条从 trigger 出发的边" });
+      }
+      const adjacency = new Map();
+      for (const step of state.flow.steps) adjacency.set(step.id, []);
+      for (const edge of state.flow.edges) {
+        if (edge.from !== "trigger" && adjacency.has(edge.from) && adjacency.has(edge.to)) {
+          adjacency.get(edge.from).push(edge.to);
+        }
+      }
+      const visiting = new Set();
+      const visited = new Set();
+      const walk = (id, trail) => {
+        if (visiting.has(id)) {
+          issues.push({
+            code: "FLOW_CYCLE",
+            path: "flow.edges",
+            message: `图中有环：${[...trail, id].join(" → ")}`,
+            nodeId: id,
+          });
+          return;
+        }
+        if (visited.has(id)) return;
+        visiting.add(id);
+        for (const next of adjacency.get(id) || []) walk(next, [...trail, id]);
+        visiting.delete(id);
+        visited.add(id);
+      };
+      for (const step of state.flow.steps) walk(step.id, []);
+      return issues;
+    };
+
+    const reloadFromText = () => {
+      try {
+        state.flow = readFlow();
+        ensurePositions();
+        if (state.selectedId && !state.flow.steps.some((step) => step.id === state.selectedId)) {
+          state.selectedId = null;
+        }
+        render();
+        issuesNode.innerHTML = "";
+      } catch (error) {
+        issuesNode.innerHTML = errorBox(error);
+      }
+    };
+
+    try {
+      state.flow = readFlow();
+    } catch (error) {
+      issuesNode.innerHTML = errorBox(error);
+      return;
+    }
+    ensurePositions();
+    render();
+
+    root.querySelector("#wf-add-node")?.addEventListener("click", () => {
+      const type = root.querySelector("#wf-add-type")?.value || "action";
+      let index = state.flow.steps.length + 1;
+      while (state.flow.steps.some((step) => step.id === `step-${index}`)) index += 1;
+      const node = defaultWorkflowNode(type, `step-${index}`);
+      state.flow.steps.push(node);
+      if (!state.flow.edges.some((edge) => edge.from === "trigger")) {
+        state.flow.edges.push({ from: "trigger", to: node.id });
+      }
+      ensurePositions();
+      state.selectedId = node.id;
+      writeFlow();
+      render();
+    });
+    root.querySelector("#wf-auto-layout")?.addEventListener("click", () => {
+      state.positions = {};
+      ensurePositions();
+      render();
+    });
+    root.querySelector("#wf-canvas-reload")?.addEventListener("click", reloadFromText);
+    root.querySelector("#wf-canvas-validate")?.addEventListener("click", () => showIssues(validateLocal()));
+    root.querySelector("#wf-add-edge")?.addEventListener("click", () => {
+      const from = root.querySelector("#wf-edge-from")?.value || "trigger";
+      const to = root.querySelector("#wf-edge-to")?.value || "";
+      const sourcePort = (root.querySelector("#wf-edge-port")?.value || "").trim();
+      if (!to) {
+        toast("先添加节点，再连线", "error");
+        return;
+      }
+      if (from === to) {
+        toast("不允许自环", "error");
+        return;
+      }
+      if (state.flow.edges.some((edge) => edge.from === from && edge.to === to && (edge.sourcePort || "") === sourcePort)) {
+        toast("这条连线已存在", "error");
+        return;
+      }
+      state.flow.edges.push({ from, to, ...(sourcePort ? { sourcePort } : {}) });
+      writeFlow();
+      render();
+    });
+    applyNode?.addEventListener("click", () => {
+      if (!state.selectedId || state.selectedId === "trigger") return;
+      try {
+        const parsed = JSON.parse(editorJson.value || "{}");
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("节点必须是 JSON 对象");
+        if (parsed.id !== state.selectedId) throw new Error("节点 id 不可修改；如需改名请删除后重建");
+        state.flow.steps = state.flow.steps.map((step) => (step.id === state.selectedId ? parsed : step));
+        writeFlow();
+        render();
+        toast("节点已更新", "success");
+      } catch (error) {
+        issuesNode.innerHTML = errorBox(new ApiError(400, "INVALID_NODE_JSON", String(error.message || error)));
+      }
+    });
+    deleteNode?.addEventListener("click", () => {
+      if (!state.selectedId || state.selectedId === "trigger") return;
+      state.flow.steps = state.flow.steps.filter((step) => step.id !== state.selectedId);
+      state.flow.edges = state.flow.edges.filter(
+        (edge) => edge.from !== state.selectedId && edge.to !== state.selectedId,
+      );
+      delete state.positions[state.selectedId];
+      state.selectedId = null;
+      writeFlow();
+      render();
+    });
+    let reloadTimer = null;
+    textarea.addEventListener("input", () => {
+      clearTimeout(reloadTimer);
+      reloadTimer = setTimeout(reloadFromText, 300);
+    });
+    root.__wfShowIssues = showIssues;
+  }
+
   function workflowEditorHtml(draft, editing) {
     const jsonField = (key, label, value, path, hint, sample) =>
       `<div class="field json-field">
@@ -2260,7 +3090,36 @@
         ${jsonField("actions", "动作数组（JSON）", draft.actionsText, "actions", "每项是 use_command / mqtt_publish / webhook / send_im_message / log_event / update_device_state / use_device_job 之一", true)}
       </section>
       <section data-mode-section="flow" id="wf-flow-section"${draft.mode === "flow" ? "" : " hidden"}>
-        ${jsonField("flow", "流程图 JSON", draft.flowText, "flow", "flow = { steps: [...], edges: [...] }；至少一条边从 trigger 出发", true)}
+        <div class="wf-canvas-toolbar">
+          <label class="field inline-field"><span>节点类型</span><select id="wf-add-type">
+            <option value="action">action</option>
+            <option value="switch">switch</option>
+            <option value="join">join</option>
+            <option value="agent">agent</option>
+            <option value="decision">decision</option>
+            <option value="end">end</option>
+          </select></label>
+          <button type="button" class="ghost" id="wf-add-node">添加节点</button>
+          <button type="button" class="ghost" id="wf-auto-layout">自动排列</button>
+          <button type="button" class="ghost" id="wf-canvas-validate">校验图</button>
+          <span class="muted" id="wf-canvas-hint">拖拽节点调整位置；连线用下方表单；保存时服务端会再校验</span>
+        </div>
+        <div class="wf-canvas-wrap"><div class="wf-canvas" id="wf-canvas"></div></div>
+        <div class="wf-edge-bar">
+          <label class="field inline-field"><span>起点</span><select id="wf-edge-from"></select></label>
+          <label class="field inline-field"><span>终点</span><select id="wf-edge-to"></select></label>
+          <label class="field inline-field"><span>sourcePort（可空）</span><input id="wf-edge-port" placeholder="hot" autocomplete="off" /></label>
+          <button type="button" class="ghost" id="wf-add-edge">添加连线</button>
+          <button type="button" class="ghost" id="wf-canvas-reload">从 JSON 重载</button>
+          <div id="wf-edge-list" class="wf-edge-list"></div>
+        </div>
+        <div id="wf-canvas-issues"></div>
+        <div class="wf-node-editor" id="wf-node-editor" hidden>
+          <div class="row wf-node-editor-head"><strong id="wf-node-title">节点</strong><button type="button" class="ghost danger" id="wf-node-delete">删除节点</button></div>
+          <textarea id="wf-node-json" class="json-editor" spellcheck="false" rows="8"></textarea>
+          <div class="row"><button type="button" class="ghost" id="wf-node-apply">应用节点 JSON</button><span class="form-hint">节点 id 必须匹配 ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$</span></div>
+        </div>
+        <details class="advanced"><summary>高级：直接编辑 flow JSON（画布与 JSON 双向同步）</summary>${jsonField("flow", "流程图 JSON", draft.flowText, "flow", "flow = { steps: [...], edges: [...] }；至少一条边从 trigger 出发", true)}</details>
       </section>
       <section>
         ${jsonField("conditions", "触发条件数组（JSON，可为空）", draft.conditionsText, "conditions", "条件路径根字段必须是 payload / reportedState / eventName 等白名单；op=exists 时不要写 value", true)}
@@ -2440,6 +3299,9 @@
     const errorNode = root.querySelector("#wf-error");
     if (errorNode) errorNode.innerHTML = errorBox(error);
     failToast(error);
+    if (root.__wfShowIssues && Array.isArray(error.issues) && error.issues.length > 0) {
+      root.__wfShowIssues(error.issues);
+    }
     const first = error instanceof ApiError ? error.issues[0] : null;
     if (first) {
       setTimeout(() => locateField(first.path, first.nodeId, first.position), 30);
@@ -2466,6 +3328,7 @@
       width: 940,
       body: workflowEditorHtml(draft, editing),
     });
+    bindWorkflowCanvas(root);
 
     const kindSelect = root.querySelector("#wf-trigger-kind");
     const eventFields = root.querySelector("#wf-event-fields");
@@ -2551,6 +3414,19 @@
       save.disabled = true;
       save.textContent = "保存中…";
       try {
+        if (payload.flow) {
+          try {
+            await api("/workflows/validate", { method: "POST", body: payload });
+          } catch (error) {
+            if (error.status === 400 && error.issues.length > 0) {
+              workflowErrorDisplay(root, error);
+              save.disabled = false;
+              save.textContent = editing ? "保存修改" : "创建工作流";
+              return;
+            }
+            if (![404, 405, 501].includes(error.status)) throw error;
+          }
+        }
         const result = editing
           ? await api(`/workflows/${encodeURIComponent(item.id)}`, { method: "PUT", body: payload })
           : await api("/workflows", { method: "POST", body: payload });
@@ -2577,11 +3453,11 @@
     const enabledCount = items.filter((workflow) => workflow.enabled).length;
     view.innerHTML = panel(
       "工作流规则",
-      `共 ${data.total ?? items.length} 条 · 启用 ${enabledCount} 条 · 点「新建工作流」用表单 + JSON 编辑器创建`,
+      `共 ${data.total ?? items.length} 条 · 启用 ${enabledCount} 条 · 点「新建工作流」用表单 + 画布（也保留 JSON 编辑器）创建`,
       items.length === 0
         ? richEmpty(
             "还没有工作流",
-            "点击右上角「新建工作流」，用表单 + JSON 编辑器创建第一条规则；保存前会做 JSON 校验与图结构校验。",
+            "点击右上角「新建工作流」，用表单 + 画布创建第一条规则；保存前会做 JSON 校验与图结构校验。",
             '<button class="primary" id="wf-empty-new">新建工作流</button>',
           )
         : `<table><thead><tr><th>规则</th><th>状态</th><th>触发</th><th>模式</th><th>更新</th><th>操作</th></tr></thead><tbody>${items
@@ -3261,29 +4137,71 @@
       <pre class="json" id="log-tail" style="max-height:520px">（尚未加载）</pre>`,
       {
         flush: true,
-        actions: '<button class="ghost" id="log-refresh">刷新列表</button>',
+        actions:
+          '<label class="check"><input type="checkbox" id="log-auto" checked /> 2 秒自动刷新</label><button class="ghost" id="log-copy">复制当前视图</button><button class="ghost" id="log-refresh">刷新列表</button>',
       },
     );
     const tail = view.querySelector("#log-tail");
     const caption = view.querySelector("#log-caption");
-    const load = async (name) => {
-      if (caption) caption.textContent = name;
-      tail.textContent = "加载中…";
+    const auto = view.querySelector("#log-auto");
+    let activeName = items[0]?.name || null;
+    const load = async (name, quiet = false) => {
+      activeName = name;
+      if (caption) caption.textContent = `${name}${auto?.checked ? " · 自动刷新 2s" : ""}`;
+      if (!quiet) tail.textContent = "加载中…";
       try {
         const data = await api(`/logs/tail?file=${encodeURIComponent(name)}&lines=200`);
-        tail.textContent = (data.lines || []).join("\n") || "（空文件）";
+        const text = (data.lines || []).join("\n") || "（空文件）";
+        if (tail.textContent !== text) tail.textContent = text;
+        tail.scrollTop = tail.scrollHeight;
       } catch (error) {
         tail.innerHTML = errorBox(error);
+        if (auto) auto.checked = false;
+        if (logTimer) {
+          clearInterval(logTimer);
+          logTimer = null;
+        }
       }
     };
+    const restartTimer = () => {
+      if (logTimer) {
+        clearInterval(logTimer);
+        logTimer = null;
+      }
+      if (!auto?.checked || !activeName) return;
+      logTimer = setInterval(() => {
+        if (activeName) load(activeName, true);
+      }, 2000);
+    };
     view.querySelectorAll("[data-log-tail]").forEach((button) => {
-      button.addEventListener("click", () => load(button.dataset.logTail));
+      button.addEventListener("click", () => {
+        load(button.dataset.logTail);
+        restartTimer();
+      });
     });
     view.querySelectorAll("[data-log-download]").forEach((button) => {
       button.addEventListener("click", () => downloadLog(button.dataset.logDownload));
     });
     view.querySelector("#log-refresh").addEventListener("click", () => renderRoute());
-    if (items.length > 0) load(items[0].name);
+    view.querySelector("#log-copy").addEventListener("click", async () => {
+      const text = tail.textContent || "";
+      try {
+        await navigator.clipboard.writeText(text);
+        toast(`已复制 ${text.length} 字符`, "success");
+      } catch {
+        toast("复制失败：浏览器未授予剪贴板权限", "error");
+      }
+    });
+    auto?.addEventListener("change", () => {
+      if (caption && activeName) {
+        caption.textContent = `${activeName}${auto.checked ? " · 自动刷新 2s" : ""}`;
+      }
+      restartTimer();
+    });
+    if (activeName) {
+      await load(activeName);
+      restartTimer();
+    }
   }
 
   // ------------------------------------------------------------------ 设置
