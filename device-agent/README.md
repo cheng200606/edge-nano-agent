@@ -17,7 +17,7 @@
 | TypeScript | 5.6.3 | 锁定版本，`bun run typecheck` 用 |
 | Biome | 2.x | 格式化 + lint + import 排序的唯一真源 |
 | zod | 4.6.7 | 注意是 **v4**，与指南示例的 v3 有行为差异，见 §7 |
-| drizzle-orm / drizzle-kit | 0.45.4 / 0.31.11 | 24 张表与迁移 |
+| drizzle-orm / drizzle-kit | 0.45.4 / 0.31.11 | 25 张表与迁移 |
 | mqtt | 5.16.1 | 真实 MQTT 客户端（不走内存假总线） |
 | @earendil-works/pi-agent-core | 1.1.0 | **原系统的 Agent 循环**，禁止手写 while |
 | @earendil-works/pi-ai | 1.7.0 | mock 流与真模型都依赖它的消息/流类型 |
@@ -64,7 +64,7 @@ curl -b cookies.txt -N -X POST localhost:3000/api/chat \
 `bun run demo` 或 `bun run start` 后打开 `http://127.0.0.1:3000/login`：
 
 - 账号 `admin`；口令取 `DEVICE_AGENT_CONSOLE_PASSWORD`。`bun run demo` 默认用 `demo-console`；`bun run start` 未设置时会生成 `<home>/secrets/console-password`
-- 九个 workspace 路由：监控 / 设备 / 创建产品 / 工具 / 工作流 / 定时 / 日志 / 设置 / A2A，外加“关于”；对话页支持 SSE 流式与 5 种提示词任务
+- 十个 workspace 路由（九页 + 设备页）：监控 / 设备 / 创建产品 / 工具 / 工作流 / 定时 / 日志 / 设置 / A2A / 关于；对话页支持 SSE 流式与 5 种提示词任务
 - 未登录访问 `/api/*` 返回 401；豁免只有 `/livez` `/readyz` `/health` `/api/version` `/api/auth/*` `/assets/*` `/login`
 - 静态资源带内容 hash + `immutable`，`index.html` 用 `no-store`，深链回退到 SPA
 - 改完 `web/` 跑 `bun run web:embed`（`bun run build` 会自动跑），把 HTML/JS/CSS 内联成 TypeScript 常量，单文件 exe 才能自带控制台
@@ -73,7 +73,7 @@ curl -b cookies.txt -N -X POST localhost:3000/api/chat \
 首次启动会自动：
 
 1. 创建 `.device_agent/config.json`（10 个域的默认配置）
-2. 创建 / 迁移 `.device_agent/device_agent.sqlite`（24 张表，WAL 模式）
+2. 创建 / 迁移 `.device_agent/device_agent.sqlite`（25 张表，WAL 模式）
 3. 创建 `.device_agent/logs/<date>.log`（JSONL，单行 ≤ 8 KB）
 4. 打印配置摘要与 `Gateway ready`
 
@@ -137,8 +137,8 @@ curl -b cookies.txt -N -X POST localhost:3000/api/chat \
 
 ## 4. 已完成：M2 / LU-03 持久化
 
-**24 张表** = 指南 22 张 + `product_versions` + `device_commands`
-（后两张是 `AGENTS.md` 点名的核心表，指南清单未单列，取并集；总数仍满足 `≥ 22` 的硬指标）。
+**25 张表** = 指南 22 张 + `product_versions` + `device_commands` + `ai_usage_records`
+（前两张是 `AGENTS.md` 点名的核心表，指南清单未单列；`ai_usage_records` 是 LU-13 计量新增，取并集；总数仍满足 `≥ 22` 的硬指标）。
 
 | 分组 | 表 |
 | --- | --- |
@@ -147,6 +147,7 @@ curl -b cookies.txt -N -X POST localhost:3000/api/chat \
 | 命令台账 | `device_commands`（pending / completed / failed / timeout 四态） |
 | 自动化 | `workflow_rules` / `workflow_runs` / `workflow_run_steps` / `workflow_dedupe_keys` |
 | 定时 | `agent_timers` / `agent_timer_runs` |
+| 计量 | `ai_usage_records`（LU-13；按 provider+model 记账，成本落库） |
 | 记忆与身份 | `memory_items` / `memory_events` / `principals` |
 | 对外集成 | `webhook_endpoints` / `webhook_credentials` / `webhook_credential_key_check` / `marketplace_cards` / `marketplace_apps` / `app_sessions` |
 | 语音 | `voice_keyword_terms` / `voice_question_cache` |
@@ -301,7 +302,7 @@ mock 从 system prompt 读产品作用域 → 发起 `list_devices` → 工具�
 2. **非法路径参数返回 404 而不是 400**：对方的 `prefixHttpRoutes` 用 `^[A-Za-z0-9_-]+$` 白名单过滤，`%2F`、`..` 根本进不到 handler
 3. **405 响应体用对方的形状** `{code, message}` + `Allow` 头，不再带 `details.allow`
 
-测试基线因此从移植前的 513 降到 **429**：部分用例被对方的等价（且更严格）用例替代，功能未减少。此后补 `query_service_logs` 与 HTTP drain 用例（433），M9 又加 13 条，随后补工具描述符覆盖断言 +1，当前为 **447**。
+测试基线因此从移植前的 513 降到 **429**：部分用例被对方的等价（且更严格）用例替代，功能未减少。此后补 `query_service_logs` 与 HTTP drain 用例（433），M9 又加 13 条，随后补工具描述符覆盖断言 +1，当前为 **481**（LU-13 计量/usage API/SSO/真实模型路径再 +34）。
 
 ---
 
@@ -406,19 +407,19 @@ device-agent/
 | --- | --- | --- |
 | M0 工程骨架 | LU-00 / LU-01 | ✅ |
 | M1 契约层 | LU-02 | ✅ |
-| M2 持久化（24 表） | LU-03 | ✅ |
+| M2 持久化（25 表） | LU-03 | ✅ |
 | M3 设备闭环 | LU-04 | ✅ |
 | M4 Agent 单轮 | LU-05 | ✅ |
 | M5 工具系统 | LU-06 | ✅ 设备（scoped）+ 记忆 4 + 工作区 4 + 工作流 4 + 定时 4 + 技能 1 + 服务日志 1；`/api/tool-catalog` 实测 19 |
 | M6 通道与 API | LU-07 | ✅ HTTP/SSE + REST + TLS + 优雅关闭；IM / A2A / 语音通道未接（设计走查） |
 | M7 工作流 | LU-09 | ✅ 5 触发器 / 8 操作符 / 7 动作 / 6 节点 + 去重 + 防自激 |
 | M8 定时 + 技能 | LU-10 | ✅ 3 种调度 + 自写 cron + 策略快照 + `SKILL.md` 校验 |
-| M9 控制台 + 发布 | LU-12 / LU-13 | ✅ LU-12：九路由控制台 + `console-auth`（HMAC cookie / 12h / 默认强制）+ FR-27 五类提示词任务 + 静态托管与 embed；LU-13：单文件编译与迁移已验，计量与正式分发未实现 |
+| M9 控制台 + 发布 | LU-12 / LU-13 | ✅ LU-12：十路由控制台（九页 + 设备页）+ `console-auth`（HMAC cookie / 12h / 默认强制）+ FR-27 五类提示词任务 + 静态托管与 embed；LU-13：`ai_usage_records` / usage API / release manifest 签名；SSO 端点骨架（未做 IdP code exchange） |
 
 ### 交付状态（2026-12-06 实测，M9 后）
 
 - 课程交付物已产出：`docs/边缘计算课程报告.docx`（33 页 / 14 表）、`docs/答辩PPT.pptx`（12 页 16:9）、`docs/演示话术脚本.md`（535 行，含翻车补救与 Q&A）
-- 质量门：`bun test` **447 pass / 0 fail**（31 文件 / 1527 expect）；`bun run lint` **exit 0**（166 文件，1 warning / 9 infos，均非阻断）；`verify:m4` 16 项、`verify:merge` 18 项、`e2e:m3` 16 项、`verify:transport` 全 PASS
+- 质量门：`bun test` **481 pass / 0 fail**（35 文件 / 1706 expect）；`bun run lint` **exit 0**（175 文件，2 warnings / 9 infos，均非阻断）；`db:check` 25 表 / 3 迁移；`verify:m4` 16 项、`verify:merge` 18 项、`e2e:m3` 16 项、`verify:transport` 全 PASS；`verify:package` PASS；`verify:release` 需带 `DEVICE_AGENT_RELEASE_KEY` 才能复验签名
 
 ---
 

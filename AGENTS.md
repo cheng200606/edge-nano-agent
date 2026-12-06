@@ -4,19 +4,20 @@
 仓库内旧 EdgeGuard 方案（Python 边缘故障关联 Agent）已降级为历史参考，**勿继续施工**。
 
 ## 必读：老师指南（本机路径，勿提交到公开仓库）
-`D:\ProfessionalSoftware\project\bianyuan\开发指南\`（Teacher's course material，仓库是 PUBLIC 的，课件内容禁止入库）
+`D:\dsh\bianyuan\边缘计算大作业\开发指南\`（Teacher's course material，仓库是 PUBLIC 的，课件内容禁止入库）
+> 旧文档里写的 `D:\ProfessionalSoftware\project\bianyuan\开发指南\` 已不存在；当前机器以上面路径为准。
 - `README.md`：五层架构图、一条消息的完整路径、M0~M9 里程碑、三种还原度（课程采用 **M0~M8 按 L2 验收，L3 仅对 use_command / workflow-runner / timer-runner 三个文件走查**）
 - `00-实验单元手册.md`：LU-00~LU-16 单元表（A 必修 80% / B 选修 15% / C 挑战 5%）、296 条需求覆盖矩阵、评分 rubric（需求覆盖 30% + 可验收性 25% + 契约一致性 20% + 代码质量 15% + 工程判断 10%）、裁剪方案——**排期与验收口径以此为准，答辩一律用 LU 编号**
 - `01~11 章 + 附录A/B`：分层施工详单，每章自带"验收清单 + 常见坑"，**任何阶段不得跳过验收清单**
 - ⚠️ 指南上游《需求说明书》1.3 版（35 组/259 条 FR + 37 条 NFR = 296 条）不在本机，需向老师索取；需求条目细节暂以指南引用为准
 
 ## 技术栈与命令（老师规定）
-- Bun ≥ 1.3.0（**本机已装 1.4.5**）、Node ≥ 22（本机 v24.20.0 ✓）、TypeScript 5.6、Biome 2.4.5（格式化+lint+import 排序唯一真源）、zod 契约校验、Drizzle + `bun:sqlite`（**实际 24 张表**）、agent 循环用 `@earendil-works/pi-agent-core@1.1.0`（**禁止手写 while 循环**）
+- Bun ≥ 1.3.0（**本机已装 1.4.5**）、Node ≥ 22（本机 v24.20.0 ✓）、TypeScript 5.6、Biome 2.4.5（格式化+lint+import 排序唯一真源）、zod 契约校验、Drizzle + `bun:sqlite`（**实际 25 张表，含 LU-13 `ai_usage_records`**）、agent 循环用 `@earendil-works/pi-agent-core@1.1.0`（**禁止手写 while 循环**）
 - 命令：`bun run start` / `bun run typecheck` / `bun run lint` / `bun test` / `bun build apps/agent-gateway/src/main.ts --compile --outfile dist/device-agent.exe`
 - 目录约定（指南 README §6）：`apps/agent-gateway/`（唯一可执行应用）+ `packages/{shared,persistence,iot-platform,prompts,skitter}` + `web/`；运行态 `.device_agent/`（config.json / device_agent.sqlite / logs）不提交
 - MQTT broker：EMQX 5.x 或 Mosquitto（M3/LU-04 起需要）；**本机用真实 mosquitto 2.1.4，项目托管在 1884**（1883 被安装器服务占用，停止需管理员，故避开）
 
-## 进度（截至 2026-12-06；M9 代码已在本仓库 `main` 落地）
+## 进度（截至 2026-12-06；M9 + LU-13 + 控制台增强已在本仓库 `main` 落地）
 代码位于 `device-agent/`。**注意本仓库有两条并行开发线，当前主线是在对方那条线上补齐的**：
 
 > 2026-12-03 另一条线推了 `f4091f1` / `e35b8ec`（scoped device tools + TLS + SDK 打包校验 + `docs/答辩与验收.md`、`docs/课程覆盖矩阵.md`、`tests/e2e.sh`）。
@@ -26,27 +27,32 @@
 已完成里程碑（M0–M9）：
 - **M0 / LU-01 骨架** ✅ 10 域配置（`.strict()` 拒未知域）、JSONL 日志 ≤8KB、`/livez` + `/readyz` 语义分离、默认只监听 127.0.0.1、CLI 分派
 - **M1 / LU-02 契约层** ✅ DeviceSpec（7 类型/3 事件类型/telemetry 兼容）、spec→TypeBox、10 个 MQTT 主题模板、工具描述符、会话 ID 校验
-- **M2 / LU-03 持久化** ✅ 24 张表 Drizzle schema + drizzle-kit 迁移 + `DeviceService` 门面（幂等注册、游标分页、命令台账四态、事务级联删除）
+- **M2 / LU-03 持久化** ✅ 25 张表 Drizzle schema（M9 后新增 LU-13 的 `ai_usage_records`）+ 3 个 drizzle-kit 迁移 + `DeviceService` 门面（幂等注册、游标分页、命令台账四态、事务级联删除）
 - **M3 / LU-04 设备闭环** ✅ 真实 mosquitto(1884) + MQTT 入口 + 命令台账回填 + 本地模拟器；`bun run e2e:m3` 16 项断言全 PASS
 - **M4 / LU-05 Agent 单轮** ✅ `POST /api/chat` SSE 流式；用 pi-agent-core 的 `Agent` 类（**无手写循环**）；mock StreamFn 一行配置换真模型；会话落 `pi-sessions/<id>.jsonl`
 - **M5 / LU-06 工具系统** ✅ 设备工具（对方实现，scoped `deviceId` Literal）+ 记忆 4 + 工作区 4 + 工作流 4 + 定时 4 + 技能 1 + 服务日志 1；按作用域动态装配，`/api/tool-catalog` 实测 19 个；产品白名单/语音/定时快照三道裁剪；`use_command` 全链路
 - **M6 / LU-07 REST** ✅ 产品/设备/事件/标签/命令/运维 + 工作流/定时端点；405 + `Allow` 头；`/api/config` 递归脱敏；优雅关闭（drain → 等空闲 → 逐层关闭）
 - **M7 / LU-09 工作流** ✅ 5 触发器 / 8 操作符 / 7 动作 / 6 节点；六条图校验；去重键；防自激三道防线；陈旧 running 启动收敛
 - **M8 / LU-10 定时 + 技能** ✅ 自写 5 字段 cron（含时区、DST 多候选）+ 3 种调度类型 + 调度器（单轮 20 / 并发 8 / misfire）+ 策略快照；`SKILL.md` 校验、路径逃逸拒绝、`use_skill`
-- **M9 / LU-12 控制台** ✅ `web/` 零依赖单页（九个 workspace 路由 + 登录）：监控/设备/对话、创建产品、工具、工作流启停与运行记录、定时、日志、设置、A2A 边界、关于；静态托管（hash 资源 / `index` no-store / SPA 回退 / `web:embed` 内联进单文件 exe）；`console-auth`（HMAC-SHA256 `da_console_session`，12h，HttpOnly + SameSite=Lax，默认强制）；FR-27 五类提示词任务（tools=none + 临时会话）
+- **M9 / LU-12 控制台** ✅ `web/` 零依赖单页（十个 workspace 路由：九页 + 设备页）：监控/设备/对话、创建产品、工具、工作流编辑与运行记录、定时、日志、设置、A2A 边界、关于；产品编辑/发布/版本、设备影子/标签/命令、手写 SVG 曲线、亮暗主题与 toast；静态托管（hash 资源 / `index` no-store / SPA 回退 / `web:embed` 内联进单文件 exe）；`console-auth`（HMAC-SHA256 `da_console_session`，12h，HttpOnly + SameSite=Lax，默认强制）；FR-27 五类提示词任务（tools=none + 临时会话）
+- **LU-13 / FR-13、FR-16 计量与发布** ✅ `ai_usage_records`（第 25 张表）+ `0002` 迁移；`AiUsageService` 按 provider+model 记账/聚合/成本换算，TurnService 每回合结束记账（成功/失败/取消都记）；`GET /api/usage/summary`（别名 `/api/monitoring/ai-usage`）；release manifest（文件哈希/大小/构建时间/commit/HMAC-SHA256）+ `sign:release` / `verify:release`，`build` 末尾自动生成。⚠️ 签名可复验的前提是 `DEVICE_AGENT_RELEASE_KEY` 与构建时一致；未设置时清单标记 unsigned，`verify:release` 会按预期 exit 1。
+- **跳转式 SSO 端点（LU-12/FR-21 扩展）** ⚠️ `/api/auth/login-url` + `/api/auth/callback`：state 随机/一次性/10 分钟 TTL，默认未配置返回 501；**未做 IdP code exchange**，配置后回调只校验 `state` + `code` 非空就签发会话。仅作为课程端点骨架，不要当生产 SSO 用；控制台登录页仍走账号口令。
 
-质量门（2026-12-06 实测，M9 后）：
-- `bun test` **447 pass / 0 fail**（31 文件，1527 expect）
+质量门（2026-12-06 晚实测，LU-13/SSO/控制台增强后）：
+- `bun test` **481 pass / 0 fail**（35 文件，1706 expect）
 - `bun run typecheck` **0 error**
-- `bun run lint` **exit 0**（166 文件，1 warning / 9 infos，均非阻断）
-- 回归脚本：`bun run db:check` OK、`bun run e2e:m3` OK（16 项）、`bun run verify:m4` OK（16 项）、`bun run verify:merge` OK（18 项 + 401 鉴权）、`bun run verify:transport` OK（cookie/Bearer/TLS）、`bun run verify:package` OK
-- 课程交付物：`docs/边缘计算课程报告.docx`（33 页，Word 统计）、`docs/答辩PPT.pptx`（12 页 16:9）、`docs/演示话术脚本.md`（535 行）
+- `bun run lint` **exit 0**（175 文件，2 warnings / 9 infos，均非阻断）
+- 回归脚本：`bun run db:check` OK（25 表 / 3 迁移 / WAL / FK=1）、`bun run e2e:m3` OK（16 项）、`bun run verify:m4` OK（16 项）、`bun run verify:merge` OK（18 项 + 401 鉴权）、`bun run verify:transport` OK（cookie/Bearer/TLS）、`bun run verify:package` OK、`bun run build` OK（单文件 111.5 MB，含新控制台）
+- `bun run verify:release`：带 `DEVICE_AGENT_RELEASE_KEY` 时通过；未带且清单 `signed=true` 时按预期 exit 1
+- 课程交付物：`docs/边缘计算课程报告.docx`（33 页）、`docs/答辩PPT.pptx`（12 页 16:9）、`docs/演示话术脚本.md`（535 行）；报告/PPT 的测试与基线数字仍停留在 446 / beca801，需统一到 481 / 25 表 / `f5ce2ad` 后重新打包
 
 尚未完成（如实记录）：
-- **LU-13 计量与正式分发**：AI 用量计费、release manifest 签名未做（单文件编译与 drizzle sidecar 已验）
-- **工作流画布 / A2A / IM / 语音**：按设计边界未实现；`/api/a2a/agents` 返回 `implemented=false`，不伪造在线列表
-- **`bash tests/e2e.sh` 的 SDK 段**：本机缺 python + C 工具链，会在 `verify:sdk` 中断；答辩前需装工具链或按 SKIP 处理
-- `/api/tool-catalog` 只列真实装配的 19 个，不是描述符表全量（刻意如此：目录必须与实际可用性一致）
+- **SSO 的真实身份校验**：`/api/auth/callback` 未做 IdP code exchange / JWT 验签；配置 issuer/clientId 后只校验 state + 任意非空 code，默认关闭。接真实 IdP 前不能当认证用。
+- **工作流画布 / A2A / IM / 语音**：按设计边界未实现；`/api/a2a/agents` 返回 `implemented=false`，不伪造在线列表。
+- **`bash tests/e2e.sh` 的 SDK 段**：python + C 段依赖工具链，缺工具链时自动 SKIP（8b53213），不再中断；要实测两种客户端需装工具链。
+- `/api/tool-catalog` 只列真实装配的 19 个，不是描述符表全量（刻意如此：目录必须与实际可用性一致）。
+- **release 签名密钥管理**：密钥只在构建/验证环境变量里，不落库；换机器验签必须导出同一把，否则 `verify:release` 会失败。
+- **控制台对照指南第 10 章的差距**：工作流画布、设置可编辑、产品 AI 建模/校验、设备事件 SSE、工具开关仍未补齐（下一步工作）。
 
 ## 硬性规则（评分红线，违反即扣分）
 - **L1 契约一致**（占 20%）：接口路径、工具名、配置项必须与原系统相同；端口 3000 默认只监听 127.0.0.1（写死 0.0.0.0 是安全事故）；`/livez` 不查库、`/readyz` 语义分离
@@ -67,11 +73,13 @@
 - **12.03**：另一条线推 `e35b8ec`（scoped device tools + TLS + SDK 打包 + 答辩文档 + `tests/e2e.sh`）
 - **12.05**：用户裁决「以 `e35b8ec` 为准，只补它没有的」，移植得到 `94b2210`，随后 `65eb8dd` 修文档、`beca801` 对齐 biome schema（429 pass，main）
 - **12.06**：M9 落地（console-auth → FR-27 → 九页控制台 + 静态托管 / embed），446 pass；随后修工具描述符注册表，447 pass；控制台改为默认强制登录，验收脚本统一用 `scripts/console-session.ts` 换 cookie
+- **12.06 晚**：LU-13 计量与发布清单签名、SSO 端点骨架、控制台增强（产品/设备/工作流/定时/日志/图表）落地，481 pass；重新 `web:embed`，`bun run build` + `verify:package` OK
 
 **剩余项（截止 12-07）**：
-1. **课程交付物**：PPT 第 4/6/8/9/11 页与报告 docx（8.1、6.2、表 2-2/3/7/8/10）已按 M9 刷新；答辩前再核一遍版式与页码
-2. **答辩机准备**：`bash tests/e2e.sh` 的 SDK 段仍依赖 python + C 工具链；可选装工具链或改成缺工具链时 SKIP
-3. **设计边界不交付**：工作流画布、A2A、IM、语音（`/api/a2a/agents` 明确 `implemented=false`）
+1. **交付物数字统一**：报告/PPT 仍是 446、beca801、12-05（话术已更新到 481）；统一到 481、25 表、`f5ce2ad`、12-06 后再打 ZIP
+2. **控制台对照指南第 10 章继续补齐**：工作流画布、设置可编辑、产品 AI 建模/校验、设备事件 SSE、工具开关
+3. **答辩机准备**：`bash tests/e2e.sh` 的 SDK python/C 段缺工具链时自动 SKIP；要实跑需装工具链
+4. **设计边界不交付**：A2A、IM、语音（`/api/a2a/agents` 明确 `implemented=false`）；真实 SSO 需补 code exchange
 
 原裁剪原则仍适用：单元超期立即砍到"验收命令能跑"的最小实现；契约先定死、状态落库、异常分支必写（指南 §7 三件事）。
 
@@ -110,6 +118,8 @@
   导致 UI 把 `write_file` / `execute_command` 显示成"不需要审批"，与运行时强制审批矛盾。
   新增或删除工具时**必须同时**改这两处；`contract.test.ts` 已有双向断言（缺登记 / 留幽灵都会红）。
 - **PowerShell 读 UTF-8 文件必须显式 `-Encoding utf8`**，否则默认按 ANSI 解码，看到的乱码是假象而非文件损坏
+- **release manifest 的签名密钥不落库**：`DEVICE_AGENT_RELEASE_KEY` 只在构建/验证环境里；换机器必须导出同一把，否则 `verify:release` 会 exit 1。不要把密钥写进仓库或 `config.json`
+- **SSO 端点默认关闭，且未做 code exchange**：只配 `DEVICE_AGENT_SSO_ISSUER` / `CLIENT_ID` 就会接受“state + 任意非空 code”并签发 admin 会话；接真实 IdP 前不要开启
 
 ## Git 与协作
 - 远程 `origin` = github.com/cheng200606/edge-nano-agent，主分支 `main`，conventional commits 直接提交 main
