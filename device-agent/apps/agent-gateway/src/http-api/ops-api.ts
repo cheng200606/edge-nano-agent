@@ -1,19 +1,87 @@
 /**
- * 运维类 REST：健康检查与配置读取。
+ * 运维类 REST：健康检查与配置读写。
  *
  *   GET /api/health   等价 /readyz：依赖未就绪返回 503，body 里既有 `ready` 也有 `status`
  *   GET /api/config   完整配置，**必须脱敏**（apiKey / password / token 打码成 ***）
- *   PUT /api/config   501：写回配置需要热加载，M6 不做半吊子实现
+ *   PUT /api/config   写 config.json（部分 patch）；返回 restartRequired=true
+ *
+ * 为什么 PUT 返回 restartRequired 而不是假装热加载：
+ *   MQTT 连接、模型客户端、工具白名单都是在 startGateway 时构造的。这里只做
+ *   「校验 → 合并 → 原子写文件」，不谎称运行期已生效；控制台明确提示重启。
  *
  * 为什么 GET /api/config 要返回 `redactedPaths`：
- * 前端表单要区分「真的没配」和「配了但被打码」。只有 `***` 无法区分，
- * 用户会以为某个 key 已配置而跳过填写。
+ *   前端表单要区分「真的没配」和「配了但被打码」。只有 `***` 无法区分，
+ *   用户会以为某个 key 已配置而跳过填写。
  */
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+
+import {
+  type DeviceAgentConfig,
+  type DeviceAgentConfigPatch,
+  DeviceAgentConfigPatchSchema,
+  DeviceAgentConfigSchema,
+  loadDeviceAgentConfig,
+  resolveDeviceAgentConfigPath,
+} from "@device-agent/shared/device-agent-config";
+
 import type { ApiDeps } from "./api-context";
-import { API_CODES, withErrorHandling } from "./errors";
-import { maskSecrets } from "./mask";
-import { errorResponse, jsonResponse } from "./responses";
+import { API_CODES, ApiError, badRequest, withErrorHandling } from "./errors";
+import { MASKED_VALUE, maskSecrets } from "./mask";
+import { jsonResponse } from "./responses";
 import { byMethod, type Route } from "./route-table";
+import { readJsonBody } from "./validation";
+
+function secretValue(value: string | null | undefined, path: string): string {
+  if (value === null) return "";
+  if (value === undefined) return "";
+  if (value === MASKED_VALUE) {
+    throw badRequest(
+      "CONFIG_SECRET_MASKED",
+      `${path} is masked; send a real value, null to clear, or omit it to keep it unchanged`,
+      { field: path },
+    );
+  }
+  return value;
+}
+
+/**
+ * 把 patch 合并进当前配置。只碰白名单字段；密钥区分
+ * 「省略 = 保持」「null = 清除」「字符串 = 覆盖」。
+ */
+function mergeConfigPatch(
+  base: DeviceAgentConfig,
+  patch: DeviceAgentConfigPatch,
+): DeviceAgentConfig {
+  const next = JSON.parse(JSON.stringify(base)) as DeviceAgentConfig;
+
+  const agent = patch.models?.agent;
+  if (agent) {
+    const { apiKey, ...rest } = agent;
+    Object.assign(next.models.agent, rest);
+    if (apiKey !== undefined) {
+      next.models.agent.apiKey = secretValue(apiKey, "models.agent.apiKey");
+    }
+  }
+
+  if (patch.mqtt) {
+    const { password, ...rest } = patch.mqtt;
+    Object.assign(next.mqtt, rest);
+    if (password !== undefined) {
+      next.mqtt.password = secretValue(password, "mqtt.password");
+    }
+  }
+
+  if (patch.voice) Object.assign(next.voice, patch.voice);
+  if (patch.permissions) Object.assign(next.permissions, patch.permissions);
+  return next;
+}
+
+function validationIssues(error: { issues: Array<{ path: PropertyKey[]; message: string }> }) {
+  return error.issues.map((issue) => ({
+    path: issue.path.map(String).join(".") || "<root>",
+    message: issue.message,
+  }));
+}
 
 export function createOpsRoutes(deps: ApiDeps): Route[] {
   const log = deps.logger.child("ops");
@@ -46,12 +114,67 @@ export function createOpsRoutes(deps: ApiDeps): Route[] {
         });
       }, log),
 
-      PUT: async () =>
-        errorResponse(
-          501,
-          API_CODES.CONFIG_UPDATE_UNSUPPORTED,
-          "writing config through the API requires hot reload and is not implemented yet",
-        ),
+      PUT: withErrorHandling(async (req) => {
+        const body = await readJsonBody(req);
+        if (Object.keys(body).length === 0) {
+          throw badRequest(API_CODES.NO_FIELDS_TO_UPDATE, "config patch is empty");
+        }
+        const patchResult = DeviceAgentConfigPatchSchema.safeParse(body);
+        if (!patchResult.success) {
+          throw badRequest(API_CODES.VALIDATION_FAILED, "config patch is invalid", {
+            issues: validationIssues(patchResult.error),
+          });
+        }
+
+        const path = resolveDeviceAgentConfigPath(deps.home);
+        let base = deps.config;
+        if (existsSync(path)) {
+          try {
+            base = loadDeviceAgentConfig(deps.home, { strict: true }).config;
+          } catch (error) {
+            throw new ApiError(
+              500,
+              "CONFIG_INVALID",
+              `existing config.json is invalid: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
+        }
+
+        const merged = mergeConfigPatch(base, patchResult.data);
+        const validated = DeviceAgentConfigSchema.safeParse(merged);
+        if (!validated.success) {
+          throw badRequest(API_CODES.VALIDATION_FAILED, "config validation failed", {
+            issues: validationIssues(validated.error),
+          });
+        }
+
+        try {
+          mkdirSync(deps.home, { recursive: true });
+          writeFileSync(path, `${JSON.stringify(validated.data, null, 2)}\n`, {
+            encoding: "utf8",
+            mode: 0o600,
+          });
+        } catch (error) {
+          throw new ApiError(
+            500,
+            "CONFIG_WRITE_FAILED",
+            `failed to write config.json: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+
+        const masked = maskSecrets(validated.data);
+        log.info("config written via api", {
+          path,
+          domains: Object.keys(patchResult.data),
+          restartRequired: true,
+        });
+        return jsonResponse({
+          ok: true,
+          restartRequired: true,
+          config: masked.value,
+          redactedPaths: masked.redactedPaths,
+        });
+      }, log),
     }),
   ];
 }

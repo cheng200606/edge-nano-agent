@@ -20,6 +20,7 @@ import {
 export type {
   CloudRole,
   DeviceAgentConfig,
+  DeviceAgentConfigPatch,
   LogLevel,
   ModelConfig,
   ModelProvider,
@@ -28,6 +29,7 @@ export {
   CLOUD_ROLES,
   CONFIG_DOMAINS,
   CONFIG_VERSION,
+  DeviceAgentConfigPatchSchema,
   DeviceAgentConfigSchema,
   LOG_LEVELS,
   loadDefaultDeviceAgentConfig,

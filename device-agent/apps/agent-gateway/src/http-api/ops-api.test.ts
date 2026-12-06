@@ -4,6 +4,8 @@
  * 脱敏是安全红线：断言的是**响应文本里不出现密钥原文**，而不只是某个字段等于 ***。
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { DeviceAgentConfigSchema } from "@device-agent/shared/device-agent-config";
 
@@ -101,10 +103,99 @@ describe("GET /api/config（必须脱敏）", () => {
     expect(masked.models.vision.apiKey).toBe("");
   });
 
-  test("PUT 未实现 → 501 CONFIG_UPDATE_UNSUPPORTED（不假装写成功）", async () => {
-    const { status, json } = await callApi<ErrorBody>(readyFx.router, "PUT", "/api/config", {});
-    expect(status).toBe(501);
-    expect(json.code).toBe("CONFIG_UPDATE_UNSUPPORTED");
+  test("PUT 写入 config.json，但明确要求重启", async () => {
+    const fx = createApiFixture({ config: secretConfig });
+    try {
+      const { status, json } = await callApi<{
+        ok: boolean;
+        restartRequired: boolean;
+        config: ConfigBody["config"];
+      }>(fx.router, "PUT", "/api/config", {
+        mqtt: { brokerUrl: "mqtt://127.0.0.1:1999" },
+      });
+      expect(status).toBe(200);
+      expect(json.ok).toBe(true);
+      expect(json.restartRequired).toBe(true);
+      // 响应永远脱敏
+      expect(json.config.models.agent.apiKey).toBe("***");
+      const written = JSON.parse(readFileSync(join(fx.dir, "config.json"), "utf8"));
+      expect(written.mqtt.brokerUrl).toBe("mqtt://127.0.0.1:1999");
+      // 没提交的密钥必须保留原值，不能被 patch 覆盖
+      expect(written.mqtt.password).toBe("mqtt-top-secret");
+      expect(written.models.agent.apiKey).toBe("sk-live-agent");
+    } finally {
+      fx.dispose();
+    }
+  });
+
+  test("PUT 可以更新密钥；null 表示清除，*** 必须拒绝", async () => {
+    const fx = createApiFixture({ config: secretConfig });
+    try {
+      const ok = await callApi<{ ok: boolean }>(fx.router, "PUT", "/api/config", {
+        models: { agent: { apiKey: "sk-new" } },
+      });
+      expect(ok.status).toBe(200);
+      let written = JSON.parse(readFileSync(join(fx.dir, "config.json"), "utf8"));
+      expect(written.models.agent.apiKey).toBe("sk-new");
+
+      const clear = await callApi<{ ok: boolean }>(fx.router, "PUT", "/api/config", {
+        mqtt: { password: null },
+      });
+      expect(clear.status).toBe(200);
+      written = JSON.parse(readFileSync(join(fx.dir, "config.json"), "utf8"));
+      expect(written.mqtt.password).toBe("");
+
+      const masked = await callApi<ErrorBody>(fx.router, "PUT", "/api/config", {
+        models: { agent: { apiKey: "***" } },
+      });
+      expect(masked.status).toBe(400);
+      expect(masked.json.code).toBe("CONFIG_SECRET_MASKED");
+      written = JSON.parse(readFileSync(join(fx.dir, "config.json"), "utf8"));
+      expect(written.models.agent.apiKey).toBe("sk-new");
+    } finally {
+      fx.dispose();
+    }
+  });
+
+  test("PUT 拒绝未知域 / 未知字段 / 越界值 / 空 patch", async () => {
+    const fx = createApiFixture({ config: secretConfig });
+    try {
+      const unknownDomain = await callApi<ErrorBody>(fx.router, "PUT", "/api/config", {
+        cloud: { worker: "cloud-api" },
+      });
+      expect(unknownDomain.status).toBe(400);
+      expect(unknownDomain.json.code).toBe("VALIDATION_FAILED");
+
+      const unknownField = await callApi<ErrorBody>(fx.router, "PUT", "/api/config", {
+        mqtt: { mqqt: true },
+      });
+      expect(unknownField.status).toBe(400);
+
+      const badValue = await callApi<ErrorBody>(fx.router, "PUT", "/api/config", {
+        mqtt: { keepAliveSeconds: 1 },
+      });
+      expect(badValue.status).toBe(400);
+
+      const empty = await callApi<ErrorBody>(fx.router, "PUT", "/api/config", {});
+      expect(empty.status).toBe(400);
+      expect(empty.json.code).toBe("NO_FIELDS_TO_UPDATE");
+    } finally {
+      fx.dispose();
+    }
+  });
+
+  test("PUT permissions.tools 是工具开关的持久化入口", async () => {
+    const fx = createApiFixture({ config: secretConfig });
+    try {
+      const { status } = await callApi(fx.router, "PUT", "/api/config", {
+        permissions: { tools: ["list_devices", "use_command"] },
+      });
+      expect(status).toBe(200);
+      const written = JSON.parse(readFileSync(join(fx.dir, "config.json"), "utf8"));
+      expect(written.permissions.tools).toEqual(["list_devices", "use_command"]);
+    } finally {
+      fx.dispose();
+    }
   });
 
   test("DELETE → 405 + Allow: GET, PUT", async () => {

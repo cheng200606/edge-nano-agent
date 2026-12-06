@@ -2590,12 +2590,27 @@
 
   // ------------------------------------------------------------------ 工具
 
+  async function saveConfigPatch(patch) {
+    return api("/config", { method: "PUT", body: patch });
+  }
+
+  function restartRequiredNotice(result) {
+    return `<div class="notice"><strong>已写入 config.json。</strong> ${result?.restartRequired ? "重启网关后生效；当前运行期仍使用旧配置。" : ""} 密钥字段只在提交新值时覆盖，留空表示保持。</div>`;
+  }
+
   async function renderTools(view) {
-    const data = await api("/tool-catalog");
+    const [data, configData] = await Promise.all([
+      api("/tool-catalog"),
+      api("/config").catch(() => null),
+    ]);
     const tools = data.tools || [];
+    const configured = Array.isArray(configData?.config?.permissions?.tools)
+      ? configData.config.permissions.tools
+      : [];
+    const allAllowed = configured.length === 0;
     if (tools.length === 0) {
       view.innerHTML = panel(
-        "工具目录",
+        "工具与技能",
         "",
         richEmpty("当前作用域没有装配任何工具", "检查设备作用域与 permissions.tools 白名单。"),
       );
@@ -2607,15 +2622,55 @@
       (groups[group] ||= []).push(tool);
     }
     view.innerHTML = panel(
-      "工具目录",
-      `真实装配 ${data.count ?? tools.length} 个工具（不是描述符表全量） · ${Object.keys(groups).length} 个分组`,
-      `<table><thead><tr><th>工具</th><th>分组</th><th>审批</th><th>说明</th></tr></thead><tbody>${tools
+      "工具与技能",
+      `真实装配 ${data.count ?? tools.length} 个工具 · ${Object.keys(groups).length} 个分组 · 白名单空 = 全部允许`,
+      `<div class="row tools-toolbar">
+        <label class="check"><input type="checkbox" id="tools-all"${allAllowed ? " checked" : ""} /> 全部允许（空白名单）</label>
+        <button type="button" class="primary" id="tools-save">保存工具白名单</button>
+        <span class="muted">保存后写入 config.json，重启网关生效</span>
+      </div>
+      <div id="tools-status"></div>
+      <table><thead><tr><th>允许</th><th>工具</th><th>分组</th><th>审批</th><th>说明</th></tr></thead><tbody>${tools
         .map(
-          (tool) => `<tr><td class="mono">${esc(tool.name)}</td><td>${esc(tool.group || "other")}</td><td>${esc(tool.approval || "never")}</td><td class="muted">${esc(short(tool.description, 110))}</td></tr>`,
+          (tool) => `<tr><td><input type="checkbox" class="tool-toggle" name="tool" value="${esc(tool.name)}"${allAllowed || configured.includes(tool.name) ? " checked" : ""} /></td><td class="mono">${esc(tool.name)}</td><td>${esc(tool.group || "other")}</td><td>${esc(tool.approval || "never")}</td><td class="muted">${esc(short(tool.description, 110))}</td></tr>`,
         )
-        .join("")}</tbody></table>`,
-      { flush: true },
+        .join("")}</tbody></table>
+      <div class="notice">技能开关：当前运行时按 <span class="mono">.agents/skills/*/SKILL.md</span> 的 <span class="mono">requires</span> 裁剪，控制台暂未提供持久化技能开关（不做假开关）。</div>`,
     );
+    const all = view.querySelector("#tools-all");
+    const toggles = Array.from(view.querySelectorAll(".tool-toggle"));
+    const statusNode = view.querySelector("#tools-status");
+    const syncAll = () => {
+      if (!all) return;
+      all.checked = toggles.every((toggle) => toggle.checked);
+    };
+    toggles.forEach((toggle) =>
+      toggle.addEventListener("change", () => {
+        if (all && all.checked && !toggle.checked) all.checked = false;
+        syncAll();
+      }),
+    );
+    all?.addEventListener("change", () => {
+      toggles.forEach((toggle) => {
+        toggle.checked = all.checked;
+      });
+    });
+    view.querySelector("#tools-save").addEventListener("click", async () => {
+      const selected = toggles.filter((toggle) => toggle.checked).map((toggle) => toggle.value);
+      const allChecked = toggles.length > 0 && selected.length === toggles.length;
+      if (selected.length === 0) {
+        toast("至少选择一个工具；空白名单表示全部允许，不能用来表达“全部禁用”", "error");
+        return;
+      }
+      try {
+        const result = await saveConfigPatch({ permissions: { tools: allChecked ? [] : selected } });
+        statusNode.innerHTML = restartRequiredNotice(result);
+        toast("工具白名单已保存", "success");
+      } catch (error) {
+        statusNode.innerHTML = errorBox(error);
+        failToast(error);
+      }
+    });
   }
 
   // ------------------------------------------------------------------ 工作流
@@ -4207,25 +4262,170 @@
   // ------------------------------------------------------------------ 设置
 
   async function renderSettings(view) {
-    const data = await api("/config");
+    const [data, catalog] = await Promise.all([
+      api("/config"),
+      api("/tool-catalog").catch(() => null),
+    ]);
     const config = data.config || {};
+    const redacted = Array.isArray(data.redactedPaths) ? data.redactedPaths : [];
     const agent = config.models?.agent || {};
     const mqtt = config.mqtt || {};
+    const voice = config.voice || {};
     const permissions = config.permissions || {};
-    view.innerHTML = panel(
-      "运行配置（只读）",
-      "密钥字段由后端脱敏；修改请直接编辑 .device_agent/config.json 后重启",
-      `<div class="cards">
-        <div class="card"><div class="label">模型</div><div class="kpi" style="font-size:18px">${esc(agent.provider || "—")}</div><div class="muted">${esc(agent.model || "默认")}</div></div>
-        <div class="card"><div class="label">MQTT</div><div class="kpi" style="font-size:18px">${esc(mqtt.brokerUrl || "—")}</div><div class="muted">clientId ${esc(mqtt.clientId || "—")}</div></div>
-        <div class="card"><div class="label">工具白名单</div><div class="kpi" style="font-size:18px">${(permissions.tools || []).length || "全部"}</div><div class="muted">空数组 = 不裁剪</div></div>
-        <div class="card"><div class="label">运行角色</div><div class="kpi" style="font-size:18px">${esc(config.cloud?.worker || "standalone")}</div><div class="muted">cloud.instanceId ${esc(config.cloud?.instanceId || "—")}</div></div>
-      </div>
-      <h3 style="margin:18px 0 8px;font-size:14px">原始配置（已脱敏）</h3>
-      <pre class="json">${esc(JSON.stringify(config, null, 2))}</pre>`,
-    );
-  }
+    const tools = catalog?.tools || [];
+    const configuredTools = Array.isArray(permissions.tools) ? permissions.tools : [];
+    const allTools = configuredTools.length === 0;
+    const hasAgentKey = redacted.includes("models.agent.apiKey");
+    const hasMqttPassword = redacted.includes("mqtt.password");
+    const options = (values, current) =>
+      values
+        .map(
+          (value) =>
+            `<option value="${esc(value)}"${value === current ? " selected" : ""}>${esc(value)}</option>`,
+        )
+        .join("");
 
+    view.innerHTML = `<form class="form settings-form" id="settings-form">
+      ${panel(
+        "Agent 模型",
+        `运行角色 ${esc(config.cloud?.worker || "standalone")} · 密钥只显示是否已配置，不回显明文`,
+        `<div class="grid-2">
+          <label class="field"><span>provider</span><select id="set-agent-provider">${options(["mock", "openai", "volcengine"], agent.provider || "mock")}</select></label>
+          <label class="field"><span>model</span><input id="set-agent-model" value="${esc(agent.model || "")}" placeholder="gpt-4o-mini / doubao-..." autocomplete="off" /></label>
+          <label class="field"><span>baseUrl（OpenAI 兼容端点）</span><input id="set-agent-base" value="${esc(agent.baseUrl || "")}" placeholder="https://api.openai.com/v1" autocomplete="off" /></label>
+          <label class="field"><span>temperature（0–2）</span><input id="set-agent-temp" type="number" min="0" max="2" step="0.1" value="${esc(String(agent.temperature ?? 0.2))}" /></label>
+          <label class="field"><span>maxTokens</span><input id="set-agent-max" type="number" min="1" max="200000" step="1" value="${esc(String(agent.maxTokens ?? 2048))}" /></label>
+          <label class="field"><span>apiKey（留空保持）</span><input id="set-agent-key" type="password" placeholder="${hasAgentKey ? "已配置（***）；留空保持" : "未配置"}" autocomplete="new-password" /></label>
+        </div>
+        <label class="check"><input type="checkbox" id="set-agent-key-clear" /> 清除已保存的 apiKey</label>`,
+      )}
+      ${panel(
+        "MQTT",
+        "brokerUrl / clientId / 重连参数；保存后需重启网关",
+        `<div class="grid-2">
+          <label class="field"><span>brokerUrl</span><input id="set-mqtt-url" value="${esc(mqtt.brokerUrl || "")}" placeholder="mqtt://127.0.0.1:1884" autocomplete="off" /></label>
+          <label class="field"><span>clientId</span><input id="set-mqtt-client" value="${esc(mqtt.clientId || "")}" placeholder="device-agent" autocomplete="off" /></label>
+          <label class="field"><span>keepAliveSeconds（5–3600）</span><input id="set-mqtt-keepalive" type="number" min="5" max="3600" value="${esc(String(mqtt.keepAliveSeconds ?? 60))}" /></label>
+          <label class="field"><span>reconnectPeriodMs（≥500）</span><input id="set-mqtt-reconnect" type="number" min="500" value="${esc(String(mqtt.reconnectPeriodMs ?? 3000))}" /></label>
+          <label class="field"><span>username</span><input id="set-mqtt-user" value="${esc(mqtt.username || "")}" autocomplete="off" /></label>
+          <label class="field"><span>password（留空保持）</span><input id="set-mqtt-password" type="password" placeholder="${hasMqttPassword ? "已配置（***）；留空保持" : "未配置"}" autocomplete="new-password" /></label>
+        </div>
+        <div class="row"><label class="check"><input type="checkbox" id="set-mqtt-auto"${mqtt.autoReconnect !== false ? " checked" : ""} /> autoReconnect</label><label class="check"><input type="checkbox" id="set-mqtt-clean"${mqtt.cleanStart !== false ? " checked" : ""} /> cleanStart</label><label class="check"><input type="checkbox" id="set-mqtt-password-clear" /> 清除 password</label></div>`,
+      )}
+      ${panel(
+        "语音",
+        "未接真实通道；这里只持久化配置，不伪造语音能力",
+        `<div class="grid-2">
+          <label class="check"><input type="checkbox" id="set-voice-enabled"${voice.enabled ? " checked" : ""} /> 启用语音</label>
+          <label class="field"><span>provider</span><select id="set-voice-provider">${options(["none", "volcengine", "aliyun", "aws", "elevenlabs"], voice.provider || "none")}</select></label>
+          <label class="field"><span>asrSampleRate</span><input id="set-voice-rate" type="number" min="1" value="${esc(String(voice.asrSampleRate ?? 16000))}" /></label>
+        </div>`,
+      )}
+      ${panel(
+        "权限",
+        "工具白名单：空表示全部允许；保存后重启网关生效",
+        tools.length
+          ? `<div class="row"><label class="check"><input type="checkbox" id="set-tools-all"${allTools ? " checked" : ""} /> 全部允许（空白名单）</label></div><div class="check-list">${tools
+              .map(
+                (tool) =>
+                  `<label class="check"><input type="checkbox" class="settings-tool" value="${esc(tool.name)}"${allTools || configuredTools.includes(tool.name) ? " checked" : ""} /> <span class="mono">${esc(tool.name)}</span></label>`,
+              )
+              .join("")}</div>`
+          : `<div class="notice">当前作用域没有工具目录；白名单保持原值：${configuredTools.length ? esc(configuredTools.join(", ")) : "全部允许"}。</div>`,
+      )}
+      <div id="settings-status"></div>
+      <div class="row form-actions">
+        <button class="primary" type="submit" id="settings-save">保存配置</button>
+        <button class="ghost" type="button" id="settings-test">测试连接</button>
+        <button class="ghost" type="button" id="settings-reload">重新读取（运行期旧值）</button>
+        <span class="muted">保存只写 config.json；模型、MQTT、工具白名单在重启后生效</span>
+      </div>
+    </form>`;
+
+    const statusNode = view.querySelector("#settings-status");
+    const toolAll = view.querySelector("#set-tools-all");
+    const toolChecks = Array.from(view.querySelectorAll(".settings-tool"));
+    const syncToolAll = () => {
+      if (toolAll) toolAll.checked = toolChecks.every((box) => box.checked);
+    };
+    toolChecks.forEach((box) =>
+      box.addEventListener("change", () => {
+        if (box.checked === false && toolAll) toolAll.checked = false;
+        syncToolAll();
+      }),
+    );
+    toolAll?.addEventListener("change", () => {
+      toolChecks.forEach((box) => {
+        box.checked = toolAll.checked;
+      });
+    });
+
+    const save = async (event) => {
+      event.preventDefault();
+      statusNode.innerHTML = "";
+      const number = (id, name) => {
+        const value = Number(view.querySelector(id).value);
+        if (!Number.isFinite(value)) throw new Error(`${name} 不是数字`);
+        return value;
+      };
+      try {
+        const patch = {
+          models: {
+            agent: {
+              provider: view.querySelector("#set-agent-provider").value,
+              baseUrl: view.querySelector("#set-agent-base").value.trim(),
+              model: view.querySelector("#set-agent-model").value.trim(),
+              temperature: number("#set-agent-temp", "temperature"),
+              maxTokens: number("#set-agent-max", "maxTokens"),
+            },
+          },
+          mqtt: {
+            brokerUrl: view.querySelector("#set-mqtt-url").value.trim(),
+            clientId: view.querySelector("#set-mqtt-client").value.trim(),
+            keepAliveSeconds: number("#set-mqtt-keepalive", "keepAliveSeconds"),
+            reconnectPeriodMs: number("#set-mqtt-reconnect", "reconnectPeriodMs"),
+            autoReconnect: view.querySelector("#set-mqtt-auto").checked,
+            cleanStart: view.querySelector("#set-mqtt-clean").checked,
+            username: view.querySelector("#set-mqtt-user").value.trim(),
+          },
+          voice: {
+            enabled: view.querySelector("#set-voice-enabled").checked,
+            provider: view.querySelector("#set-voice-provider").value,
+            asrSampleRate: number("#set-voice-rate", "asrSampleRate"),
+          },
+        };
+        const agentKey = view.querySelector("#set-agent-key").value.trim();
+        if (agentKey) patch.models.agent.apiKey = agentKey;
+        else if (view.querySelector("#set-agent-key-clear").checked) patch.models.agent.apiKey = null;
+        const mqttPassword = view.querySelector("#set-mqtt-password").value;
+        if (mqttPassword) patch.mqtt.password = mqttPassword;
+        else if (view.querySelector("#set-mqtt-password-clear").checked) patch.mqtt.password = null;
+        if (tools.length > 0) {
+          const selected = toolChecks.filter((box) => box.checked).map((box) => box.value);
+          if (selected.length === 0) throw new Error("工具白名单不能全部取消；空白名单表示全部允许");
+          patch.permissions = { tools: selected.length === toolChecks.length ? [] : selected };
+        }
+        const result = await saveConfigPatch(patch);
+        statusNode.innerHTML = restartRequiredNotice(result);
+        toast("配置已保存", "success");
+      } catch (error) {
+        statusNode.innerHTML = errorBox(error);
+        failToast(error);
+      }
+    };
+    view.querySelector("#settings-form").addEventListener("submit", save);
+    view.querySelector("#settings-test").addEventListener("click", async () => {
+      statusNode.innerHTML = '<div class="empty"><span class="spinner"></span> 正在探测 /api/health…</div>';
+      try {
+        const health = await api("/health");
+        const checks = health.checks || {};
+        statusNode.innerHTML = `<div class="notice">健康状态 <strong>${esc(health.status)}</strong> · database ${checks.database?.ready ? "ready" : "down"} · mqtt ${checks.mqtt?.ready ? "connected" : "offline"} · uptime ${Math.round((health.uptimeMs || 0) / 1000)} s</div>`;
+      } catch (error) {
+        statusNode.innerHTML = errorBox(error);
+      }
+    });
+    view.querySelector("#settings-reload").addEventListener("click", () => renderRoute());
+  }
   // ------------------------------------------------------------------ A2A
 
   async function renderA2a(view) {

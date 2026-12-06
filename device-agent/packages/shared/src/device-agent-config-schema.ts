@@ -112,6 +112,61 @@ const PermissionsSchema = z.object({
 });
 const defaultPermissions = () => PermissionsSchema.parse({});
 
+// ---------------------------------------------------------------- 写入补丁
+// PUT /api/config 只接受控制台真正可编辑的字段；域和字段都 strict，
+// 防止把 `iam` / `mqqt` 这类拼写错误静默写进 config.json。
+// 密钥字段用 null 表示"清除"，省略表示"保持不变"；`***` 是脱敏占位，
+// 写入时必须拒绝，避免把打码值当成真实密钥覆盖原值。
+const ModelConfigPatchSchema = z
+  .object({
+    provider: z.enum(MODEL_PROVIDERS).optional(),
+    baseUrl: z.string().optional(),
+    apiKey: z.string().nullable().optional(),
+    model: z.string().optional(),
+    temperature: z.number().min(0).max(2).optional(),
+    maxTokens: z.number().int().positive().max(200_000).optional(),
+  })
+  .strict();
+
+const MqttPatchSchema = z
+  .object({
+    brokerUrl: z.string().optional(),
+    wsUrl: z.string().optional(),
+    clientId: z.string().optional(),
+    keepAliveSeconds: z.number().int().min(5).max(3600).optional(),
+    autoReconnect: z.boolean().optional(),
+    reconnectPeriodMs: z.number().int().min(500).optional(),
+    cleanStart: z.boolean().optional(),
+    username: z.string().optional(),
+    password: z.string().nullable().optional(),
+  })
+  .strict();
+
+const VoicePatchSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    provider: z.enum(["volcengine", "aliyun", "aws", "elevenlabs", "none"]).optional(),
+    asrSampleRate: z.number().int().positive().optional(),
+  })
+  .strict();
+
+const PermissionsPatchSchema = z
+  .object({
+    tools: z.array(z.string()).optional(),
+  })
+  .strict();
+
+export const DeviceAgentConfigPatchSchema = z
+  .object({
+    models: z.object({ agent: ModelConfigPatchSchema }).strict().optional(),
+    mqtt: MqttPatchSchema.optional(),
+    voice: VoicePatchSchema.optional(),
+    permissions: PermissionsPatchSchema.optional(),
+  })
+  .strict();
+
+export type DeviceAgentConfigPatch = z.infer<typeof DeviceAgentConfigPatchSchema>;
+
 // ---------------------------------------------------------------- 顶层
 // .strict()：未知配置域必须被拒绝。否则用户写了 `mqqt:` 这种拼写错误时
 // 会被静默忽略，出现"改了配置不生效"且极难排查的情况。
