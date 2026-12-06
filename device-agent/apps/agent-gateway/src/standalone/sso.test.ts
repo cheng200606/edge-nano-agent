@@ -36,7 +36,7 @@ function tempHome(): string {
 
 afterEach(async () => {
   for (const server of servers.splice(0)) {
-    await server.close(true);
+    await server.close();
   }
   for (const home of homes.splice(0)) {
     rmSync(home, { recursive: true, force: true });
