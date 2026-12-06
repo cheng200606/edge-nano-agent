@@ -31,7 +31,9 @@ export interface OpenDatabaseOptions {
 
 export function openDatabase(opts: OpenDatabaseOptions): DatabaseHandle {
   const isMemory = opts.path === ":memory:";
-  const sqlite = new Database(opts.path, { create: !isMemory });
+  // 内存库不能传 create 选项：Bun 1.3.x 会抛 "bad parameter or other API misuse"。
+  // 文件库的默认行为就是不存在时创建，等价于原来的 create: true。
+  const sqlite = new Database(opts.path);
 
   if (opts.enableWal !== false && !isMemory) {
     sqlite.exec("PRAGMA journal_mode = WAL;");

@@ -26,7 +26,7 @@ export interface HttpServerHandle {
   pendingRequests(): number;
   /** 等正在处理的请求结束；超时返回 false */
   waitForIdle(timeoutMs?: number): Promise<boolean>;
-  close(force?: boolean): Promise<void>;
+  close(): Promise<void>;
 }
 
 /** `/api/chat` 的处理器（M4 由 http-api/chat.ts 提供；不传则该路由 404）。 */
@@ -299,8 +299,10 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
         timer = setTimeout(() => done(false), timeoutMs);
       });
     },
-    async close(force = false) {
-      await server.stop(force);
+    async close() {
+      // Bun 1.3.x 在存在 keep-alive / 流式连接时，stop(false) 会立即返回但端口仍可访问
+      // （实测 1.3.14 Windows）。上层已完成 drain 与回合排空，这里强制停止以确保监听释放。
+      await server.stop(true);
     },
   };
 }

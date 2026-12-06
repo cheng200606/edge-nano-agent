@@ -306,7 +306,6 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
       server.beginDrain();
       const timeout = opts.drainTimeoutMs ?? 5000;
       const idle = await server.waitForIdle(timeout);
-      const closing = server.close(!idle);
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const expired = new Promise<true>((resolve) => {
@@ -316,8 +315,11 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
       } finally {
         clearTimeout(timer);
         turn.dispose();
-        await closing;
       }
+      if (!idle)
+        log.warn("HTTP drain timed out; closing with active requests", { code: "DRAIN_TIMEOUT" });
+      // 关闭监听放在回合排空之后：SSE 响应体在 handler 返回后仍在写。
+      await server.close();
     });
     if (simulator) await step("closing simulator", () => simulator.stop());
     await step("closing workflow bridge", () => workflowBridge.stop());

@@ -71,12 +71,12 @@ try {
   );
 
   const opensslBin = resolveOpensslBinary();
-  tlsBlock: {
+  await (async () => {
     if (!opensslBin) {
       process.stdout.write(
         "SKIP TLS transport checks: openssl not found (set DEVICE_AGENT_OPENSSL to a working binary)\n",
       );
-      break tlsBlock;
+      return;
     }
     const generated = Bun.spawnSync([
       opensslBin,
@@ -158,9 +158,9 @@ try {
         "PASS HTTP TLS modes, console cookie auth, bearer auth and correlation\n",
       );
     } finally {
-      await server.close(true);
+      await server.close();
     }
-  } // tlsBlock
+  })();
 
   writeFileSync(join(home, "config.json"), JSON.stringify({ logging: { file: false } }));
   const slow = createMockStreamFn({ chunkDelayMs: 500, chunkSize: 2 });

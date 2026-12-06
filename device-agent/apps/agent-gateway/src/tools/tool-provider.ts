@@ -12,7 +12,6 @@
 import type { DatabaseHandle } from "@device-agent/persistence/db/client";
 import { deviceCommands } from "@device-agent/persistence/db/schema-commands";
 import type { DeviceRow, DeviceService } from "@device-agent/persistence/device-service";
-import type { WorkflowService } from "@device-agent/persistence/workflow-service";
 import type { DeviceSpec } from "@device-agent/shared/device-spec";
 import { validateDeviceSpec } from "@device-agent/shared/device-spec-schema";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
