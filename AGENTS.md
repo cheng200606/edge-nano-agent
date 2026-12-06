@@ -35,24 +35,25 @@
 - **M7 / LU-09 工作流** ✅ 5 触发器 / 8 操作符 / 7 动作 / 6 节点；六条图校验；去重键；防自激三道防线；陈旧 running 启动收敛
 - **M8 / LU-10 定时 + 技能** ✅ 自写 5 字段 cron（含时区、DST 多候选）+ 3 种调度类型 + 调度器（单轮 20 / 并发 8 / misfire）+ 策略快照；`SKILL.md` 校验、路径逃逸拒绝、`use_skill`
 - **M9 / LU-12 控制台** ✅ `web/` 零依赖单页（十个 workspace 路由：九页 + 设备页）：监控/设备/对话、创建产品、工具、工作流编辑与运行记录、定时、日志、设置、A2A 边界、关于；产品编辑/发布/版本、设备影子/标签/命令、手写 SVG 曲线、亮暗主题与 toast；静态托管（hash 资源 / `index` no-store / SPA 回退 / `web:embed` 内联进单文件 exe）；`console-auth`（HMAC-SHA256 `da_console_session`，12h，HttpOnly + SameSite=Lax，默认强制）；FR-27 五类提示词任务（tools=none + 临时会话）
+- **控制台对照指南第 10 章补齐** ✅ 工作流 SVG 画布（节点拖拽/增删、连线、节点 JSON 编辑、本地图校验、保存前 `/api/workflows/validate`）；设备事件 SSE（500ms 服务端轮询 + 120ms 前端批渲染 + 断线重连/降级 3s 轮询）；顶栏设备选择器（localStorage 持久化）；图表字段/时间窗；创建产品 `device.modeling` 流式生成 + `/api/products/validate`；日志 2s 自动刷新/复制。新增后端：`POST /api/products/validate`、`GET /api/products/:id/versions`、`POST /api/workflows/validate`、`GET /api/device-events/stream`（apiRoutes 35）
 - **LU-13 / FR-13、FR-16 计量与发布** ✅ `ai_usage_records`（第 25 张表）+ `0002` 迁移；`AiUsageService` 按 provider+model 记账/聚合/成本换算，TurnService 每回合结束记账（成功/失败/取消都记）；`GET /api/usage/summary`（别名 `/api/monitoring/ai-usage`）；release manifest（文件哈希/大小/构建时间/commit/HMAC-SHA256）+ `sign:release` / `verify:release`，`build` 末尾自动生成。⚠️ 签名可复验的前提是 `DEVICE_AGENT_RELEASE_KEY` 与构建时一致；未设置时清单标记 unsigned，`verify:release` 会按预期 exit 1。
 - **跳转式 SSO 端点（LU-12/FR-21 扩展）** ⚠️ `/api/auth/login-url` + `/api/auth/callback`：state 随机/一次性/10 分钟 TTL，默认未配置返回 501；**未做 IdP code exchange**，配置后回调只校验 `state` + `code` 非空就签发会话。仅作为课程端点骨架，不要当生产 SSO 用；控制台登录页仍走账号口令。
 
-质量门（2026-12-06 晚实测，LU-13/SSO/控制台增强后）：
-- `bun test` **481 pass / 0 fail**（35 文件，1706 expect）
+质量门（2026-12-06 晚实测，控制台补齐后）：
+- `bun test` **507 pass / 0 fail**（36 文件，1832 expect）
 - `bun run typecheck` **0 error**
-- `bun run lint` **exit 0**（175 文件，2 warnings / 9 infos，均非阻断）
-- 回归脚本：`bun run db:check` OK（25 表 / 3 迁移 / WAL / FK=1）、`bun run e2e:m3` OK（16 项）、`bun run verify:m4` OK（16 项）、`bun run verify:merge` OK（18 项 + 401 鉴权）、`bun run verify:transport` OK（cookie/Bearer/TLS）、`bun run verify:package` OK、`bun run build` OK（单文件 111.5 MB，含新控制台）
+- `bun run lint` **exit 0**（177 文件，2 warnings / 9 infos，均非阻断）
+- 回归脚本：`bun run db:check` OK（25 表 / 3 迁移 / WAL / FK=1）、`bun run e2e:m3` OK（16 项）、`bun run verify:m4` OK（16 项）、`bun run verify:merge` OK（18 项 + 401 鉴权）、`bun run verify:transport` OK（cookie/Bearer/TLS）、`bun run verify:package` OK、`bun run build` OK（单文件 111.6 MB，含新控制台）
 - `bun run verify:release`：带 `DEVICE_AGENT_RELEASE_KEY` 时通过；未带且清单 `signed=true` 时按预期 exit 1
-- 课程交付物：`docs/边缘计算课程报告.docx`（33 页）、`docs/答辩PPT.pptx`（12 页 16:9）、`docs/演示话术脚本.md`（535 行）；报告/PPT 的测试与基线数字仍停留在 446 / beca801，需统一到 481 / 25 表 / `f5ce2ad` 后重新打包
+- 课程交付物：`docs/边缘计算课程报告.docx`（33 页）、`docs/答辩PPT.pptx`（12 页 16:9）、`docs/演示话术脚本.md`（535 行）；报告/PPT 的测试与基线数字仍停留在 446 / beca801，需统一到 507 / 25 表 / `484830d` 后重新打包
 
 尚未完成（如实记录）：
 - **SSO 的真实身份校验**：`/api/auth/callback` 未做 IdP code exchange / JWT 验签；配置 issuer/clientId 后只校验 state + 任意非空 code，默认关闭。接真实 IdP 前不能当认证用。
-- **工作流画布 / A2A / IM / 语音**：按设计边界未实现；`/api/a2a/agents` 返回 `implemented=false`，不伪造在线列表。
+- **A2A / IM / 语音**：按设计边界未实现；`/api/a2a/agents` 返回 `implemented=false`，不伪造在线列表。
 - **`bash tests/e2e.sh` 的 SDK 段**：python + C 段依赖工具链，缺工具链时自动 SKIP（8b53213），不再中断；要实测两种客户端需装工具链。
 - `/api/tool-catalog` 只列真实装配的 19 个，不是描述符表全量（刻意如此：目录必须与实际可用性一致）。
 - **release 签名密钥管理**：密钥只在构建/验证环境变量里，不落库；换机器验签必须导出同一把，否则 `verify:release` 会失败。
-- **控制台对照指南第 10 章的差距**：工作流画布、设置可编辑、产品 AI 建模/校验、设备事件 SSE、工具开关仍未补齐（下一步工作）。
+- **控制台剩余差距**：设置页仍只读、工具/技能开关未做、登录失败限流未做；工作流画布是手写 SVG 布局，没有 ELK 自动布局。
 
 ## 硬性规则（评分红线，违反即扣分）
 - **L1 契约一致**（占 20%）：接口路径、工具名、配置项必须与原系统相同；端口 3000 默认只监听 127.0.0.1（写死 0.0.0.0 是安全事故）；`/livez` 不查库、`/readyz` 语义分离
@@ -73,11 +74,11 @@
 - **12.03**：另一条线推 `e35b8ec`（scoped device tools + TLS + SDK 打包 + 答辩文档 + `tests/e2e.sh`）
 - **12.05**：用户裁决「以 `e35b8ec` 为准，只补它没有的」，移植得到 `94b2210`，随后 `65eb8dd` 修文档、`beca801` 对齐 biome schema（429 pass，main）
 - **12.06**：M9 落地（console-auth → FR-27 → 九页控制台 + 静态托管 / embed），446 pass；随后修工具描述符注册表，447 pass；控制台改为默认强制登录，验收脚本统一用 `scripts/console-session.ts` 换 cookie
-- **12.06 晚**：LU-13 计量与发布清单签名、SSO 端点骨架、控制台增强（产品/设备/工作流/定时/日志/图表）落地，481 pass；重新 `web:embed`，`bun run build` + `verify:package` OK
+- **12.06 晚**：LU-13 计量与发布清单签名、SSO 端点骨架、控制台增强（产品/设备/工作流/定时/日志/图表）落地，481 pass；随后补齐工作流画布、设备事件 SSE、产品建模/校验、设备选择器、日志轮询，507 pass；重新 `web:embed`，`bun run build` + `verify:package` OK
 
 **剩余项（截止 12-07）**：
-1. **交付物数字统一**：报告/PPT 仍是 446、beca801、12-05（话术已更新到 481）；统一到 481、25 表、`f5ce2ad`、12-06 后再打 ZIP
-2. **控制台对照指南第 10 章继续补齐**：工作流画布、设置可编辑、产品 AI 建模/校验、设备事件 SSE、工具开关
+1. **交付物数字统一**：报告/PPT 仍是 446、beca801、12-05（话术已更新到 507）；统一到 507、25 表、`484830d`、12-06 后再打 ZIP
+2. **控制台剩余差距**：设置页可编辑（需 PUT /api/config 与重启语义）、工具/技能开关、登录失败限流
 3. **答辩机准备**：`bash tests/e2e.sh` 的 SDK python/C 段缺工具链时自动 SKIP；要实跑需装工具链
 4. **设计边界不交付**：A2A、IM、语音（`/api/a2a/agents` 明确 `implemented=false`）；真实 SSO 需补 code exchange
 
