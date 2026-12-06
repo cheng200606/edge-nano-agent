@@ -45,7 +45,7 @@
 - `bun run lint` **exit 0**（177 文件，0 warnings / 9 infos，均非阻断）
 - 回归脚本：`bun run db:check` OK（25 表 / 3 迁移 / WAL / FK=1）、`bun run e2e:m3` OK（16 项）、`bun run verify:m4` OK（16 项）、`bun run verify:merge` OK（18 项 + 401 鉴权）、`bun run verify:transport` OK（cookie/Bearer/TLS）、`bun run verify:package` OK、`bun run build` OK（单文件 111.6 MB，含新控制台）
 - `bun run verify:release`：带 `DEVICE_AGENT_RELEASE_KEY` 时通过；未带且清单 `signed=true` 时按预期 exit 1
-- 课程交付物：`docs/边缘计算课程报告.docx`（33 页）、`docs/答辩PPT.pptx`（12 页 16:9）、`docs/演示话术脚本.md`（535 行）；已刷新到 510 pass / 25 表 / `ae22cbd`，10 张运行截图与交付 ZIP 已重打（2026-12-06）
+- 课程交付物：`docs/边缘计算课程报告.docx`（33 页）、`docs/答辩PPT.pptx`（12 页 16:9；另有 `答辩PPT-15分钟.pptx`）、`docs/演示话术脚本.md`（535 行）；已刷新到 510 pass / 25 表 / `ae22cbd`，10 张运行截图与交付 ZIP 已重打（2026-12-06）
 
 尚未完成（如实记录）：
 - **SSO 的真实身份校验**：`/api/auth/callback` 未做 IdP code exchange / JWT 验签；配置 issuer/clientId 后只校验 state + 任意非空 code，默认关闭。接真实 IdP 前不能当认证用。
