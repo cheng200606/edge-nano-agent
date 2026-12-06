@@ -277,6 +277,7 @@ mock 从 system prompt 读产品作用域 → 发起 `list_devices` → 工具�
 - 产品 / 版本 / 设备 / 事件（`beforeId` 游标）/ 标签 / 命令 / 运维 + 工作流 / 定时端点
 - **405 + `Allow` 头**：路径匹配但方法不对时返回 405，`Allow` 列出已注册方法
 - **`/api/config` 递归脱敏**：键名匹配 `api|password|secret|token|...` 的值替换为 `***`，空串保持空串（区分"没配"与"配了打码"）
+- **`PUT /api/config`**：只接受 models.agent / mqtt / voice / permissions 的 patch；密钥省略=保持、`null`=清除、`***` 拒绝；写 config.json 后返回 `restartRequired:true`（运行期不热加载）
 - **优雅关闭**：停止接收新请求 → 等在飞回合（有上限）→ 关事件桥 → 关定时 → 关 HTTP → 关 MQTT → 关 DB
 
 ### M7 / LU-09 工作流
