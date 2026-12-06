@@ -301,7 +301,7 @@ mock 从 system prompt 读产品作用域 → 发起 `list_devices` → 工具�
 2. **非法路径参数返回 404 而不是 400**：对方的 `prefixHttpRoutes` 用 `^[A-Za-z0-9_-]+$` 白名单过滤，`%2F`、`..` 根本进不到 handler
 3. **405 响应体用对方的形状** `{code, message}` + `Allow` 头，不再带 `details.allow`
 
-测试基线因此从移植前的 513 降到 **429**：部分用例被对方的等价（且更严格）用例替代，功能未减少。此后补 `query_service_logs` 与 HTTP drain 用例（433），M9 又加 13 条，当前为 **446**。
+测试基线因此从移植前的 513 降到 **429**：部分用例被对方的等价（且更严格）用例替代，功能未减少。此后补 `query_service_logs` 与 HTTP drain 用例（433），M9 又加 13 条，随后补工具描述符覆盖断言 +1，当前为 **447**。
 
 ---
 
@@ -418,7 +418,7 @@ device-agent/
 ### 交付状态（2026-12-06 实测，M9 后）
 
 - 课程交付物已产出：`docs/边缘计算课程报告.docx`（33 页 / 14 表）、`docs/答辩PPT.pptx`（12 页 16:9）、`docs/演示话术脚本.md`（535 行，含翻车补救与 Q&A）
-- 质量门：`bun test` **446 pass / 0 fail**（31 文件 / 1521 expect）；`bun run lint` **exit 0**（166 文件，1 warning / 9 infos，均非阻断）；`verify:m4` 16 项、`verify:merge` 18 项、`e2e:m3` 16 项、`verify:transport` 全 PASS
+- 质量门：`bun test` **447 pass / 0 fail**（31 文件 / 1527 expect）；`bun run lint` **exit 0**（166 文件，1 warning / 9 infos，均非阻断）；`verify:m4` 16 项、`verify:merge` 18 项、`e2e:m3` 16 项、`verify:transport` 全 PASS
 
 ---
 

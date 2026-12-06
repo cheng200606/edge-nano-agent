@@ -36,7 +36,7 @@
 - **M9 / LU-12 控制台** ✅ `web/` 零依赖单页（九个 workspace 路由 + 登录）：监控/设备/对话、创建产品、工具、工作流启停与运行记录、定时、日志、设置、A2A 边界、关于；静态托管（hash 资源 / `index` no-store / SPA 回退 / `web:embed` 内联进单文件 exe）；`console-auth`（HMAC-SHA256 `da_console_session`，12h，HttpOnly + SameSite=Lax，默认强制）；FR-27 五类提示词任务（tools=none + 临时会话）
 
 质量门（2026-12-06 实测，M9 后）：
-- `bun test` **446 pass / 0 fail**（31 文件，1521 expect）
+- `bun test` **447 pass / 0 fail**（31 文件，1527 expect）
 - `bun run typecheck` **0 error**
 - `bun run lint` **exit 0**（166 文件，1 warning / 9 infos，均非阻断）
 - 回归脚本：`bun run db:check` OK、`bun run e2e:m3` OK（16 项）、`bun run verify:m4` OK（16 项）、`bun run verify:merge` OK（18 项 + 401 鉴权）、`bun run verify:transport` OK（cookie/Bearer/TLS）、`bun run verify:package` OK
@@ -66,7 +66,7 @@
 - **11.29–12.02**：M5–M8 在我方 `feat/m5-m8` 线上完成（17 工具 / 完整 REST / 工作流引擎 / 定时+技能），513 pass
 - **12.03**：另一条线推 `e35b8ec`（scoped device tools + TLS + SDK 打包 + 答辩文档 + `tests/e2e.sh`）
 - **12.05**：用户裁决「以 `e35b8ec` 为准，只补它没有的」，移植得到 `94b2210`，随后 `65eb8dd` 修文档、`beca801` 对齐 biome schema（429 pass，main）
-- **12.06**：M9 落地（console-auth → FR-27 → 九页控制台 + 静态托管 / embed），446 pass；控制台改为默认强制登录，验收脚本统一用 `scripts/console-session.ts` 换 cookie
+- **12.06**：M9 落地（console-auth → FR-27 → 九页控制台 + 静态托管 / embed），446 pass；随后修工具描述符注册表，447 pass；控制台改为默认强制登录，验收脚本统一用 `scripts/console-session.ts` 换 cookie
 
 **剩余项（截止 12-07）**：
 1. **课程交付物**：PPT 第 4/6/8/9/11 页与报告 docx（8.1、6.2、表 2-2/3/7/8/10）已按 M9 刷新；答辩前再核一遍版式与页码
@@ -105,6 +105,10 @@
   `bun run typecheck` 会报 `Cannot find module 'fflate'`。换基线后必须先 `bun install`
 - **审计别人的提交必须在干净 worktree 里做**：`git worktree add --detach <tmp> <rev>`。
   在主工作区直接跑测试会测到自己未提交的改动（实测因此误判对方"typecheck 挂了"）
+- **工具描述符注册表必须与运行时保持一致**：`packages/shared/src/agent-tool-descriptor.ts` 供控制台与语音裁剪使用，
+  而审批真相在 `apps/agent-gateway/src/agent/tool-approval.ts`。两者曾脱节（注册表 10 条 vs 实际 19 个工具），
+  导致 UI 把 `write_file` / `execute_command` 显示成"不需要审批"，与运行时强制审批矛盾。
+  新增或删除工具时**必须同时**改这两处；`contract.test.ts` 已有双向断言（缺登记 / 留幽灵都会红）。
 - **PowerShell 读 UTF-8 文件必须显式 `-Encoding utf8`**，否则默认按 ANSI 解码，看到的乱码是假象而非文件损坏
 
 ## Git 与协作

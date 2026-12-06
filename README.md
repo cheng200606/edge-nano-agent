@@ -58,7 +58,7 @@ bun run verify:m4     # 16 项断言，不依赖 broker
 | --- | --- | --- |
 | `bun run typecheck` | tsc 类型检查 | 0 error |
 | `bun run lint` | Biome（格式化 + lint + import 排序） | ✅ **exit 0**（166 文件，1 warning / 9 infos，均非阻断） |
-| `bun test` | 单元测试 + 集成测试 | **446 pass / 0 fail**（31 文件） |
+| `bun test` | 单元测试 + 集成测试 | **447 pass / 0 fail**（31 文件） |
 | `bun run db:check` | 起临时库跑完迁移，核对表数与 PRAGMA | 24 表 / WAL / FK on |
 | `bun run e2e:m3` | 真实 broker 上的设备闭环 | 16 项全 PASS |
 | `bun run verify:m4` | SSE 端到端（不依赖 broker） | 16 项全 PASS |
@@ -67,7 +67,7 @@ bun run verify:m4     # 16 项断言，不依赖 broker
 | `bun run demo` | 答辩现场演示（含控制台登录） | 可用 |
 | `bun run build` | 编译单文件可执行 + 发行拷 drizzle | `dist/device-agent.exe` 111 MB，实测可启动 |
 
-> 2026-12-06 复跑：`bun run lint` **exit 0**（166 文件，1 warning / 9 infos）；`bun test` **446 pass / 0 fail**（31 文件）；`verify:m4` 16 项、`verify:merge` 18 项全 PASS；控制台 401→登录→200 已验。`beca801` 已把 `biome.json` 的 `$schema` 对齐到 CLI 2.4.5。
+> 2026-12-06 复跑：`bun run lint` **exit 0**（166 文件，1 warning / 9 infos）；`bun test` **447 pass / 0 fail**（31 文件）；`verify:m4` 16 项、`verify:merge` 18 项全 PASS；控制台 401→登录→200 已验。`beca801` 已把 `biome.json` 的 `$schema` 对齐到 CLI 2.4.5。
 
 ---
 
