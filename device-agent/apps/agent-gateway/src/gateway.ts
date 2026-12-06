@@ -11,6 +11,7 @@
  * 关闭顺序：停接收并排空 HTTP/Agent → 模拟器 → MQTT → 定时器 → DB。
  */
 import { join } from "node:path";
+import { AiUsageService } from "@device-agent/persistence/ai-usage-service";
 import { type DatabaseHandle, openDatabase } from "@device-agent/persistence/db/client";
 import {
   ensureSchema,
@@ -109,7 +110,15 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
   ]);
   const applied = ensureSchema(handle, migrationsFolder);
   const service = new DeviceService(handle);
+  // LU-13：AI 用量账本与 TurnService 共用同一个 SQLite 句柄（同事务域，不另开连接）
+  const aiUsage = new AiUsageService(handle, loaded.config.aiCredits);
   log.info("database ready", { path: dbPath, appliedMigrations: applied.applied });
+  log.info("ai usage metering ready", {
+    enabled: loaded.config.aiCredits.enabled,
+    currency: loaded.config.aiCredits.currency,
+    tokenLimit: loaded.config.aiCredits.defaultLimit,
+    rateKeys: Object.keys(loaded.config.aiCredits.rates).length,
+  });
 
   // ---------------- MQTT ----------------
   const mqtt = new MqttLink({
@@ -176,6 +185,7 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
     streamFn: opts.streamFn,
     database: handle,
     workspaceRoot: home,
+    usage: aiUsage,
   });
 
   // ---------------- 技能 / 工作流 / 定时（M5–M8） ----------------
@@ -194,6 +204,7 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
     startedAt,
     skills,
     logDir: home,
+    usage: aiUsage,
   };
   const workflowRuntime = createWorkflowRuntime(apiDeps, {
     agentRunner: createTurnWorkflowAgentRunner(turn),

@@ -10,6 +10,8 @@
       "!**/node_modules",
       "!**/dist",
       "!**/.device_agent",
+      "!**/.device_agent*",
+      "!**/drizzle/meta",
       "!**/web/assets.generated.ts"
     ]
   },

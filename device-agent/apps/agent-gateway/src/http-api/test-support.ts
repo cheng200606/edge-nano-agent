@@ -14,6 +14,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { AiUsageService } from "@device-agent/persistence/ai-usage-service";
 import { type DatabaseHandle, openDatabase } from "@device-agent/persistence/db/client";
 import { ensureSchema } from "@device-agent/persistence/db/schema-lifecycle";
 import { DeviceService } from "@device-agent/persistence/device-service";
@@ -68,15 +69,18 @@ export function createApiFixture(options: ApiFixtureOptions = {}): ApiFixture {
   });
   const dispatcher = new CommandDispatcher(service, mqtt, createLogger("TestDispatcher"));
 
+  const config = options.config ?? loadDefaultDeviceAgentConfig();
   const deps: ApiDeps = {
     service,
-    config: options.config ?? loadDefaultDeviceAgentConfig(),
+    config,
     health,
     dispatcher,
     logger: createLogger("TestApi"),
     version: "0.5.1",
     home: dir,
     startedAt: Date.now(),
+    // 计量默认接线：没接线的 501 分支由 usage-api.test.ts 单独构造 deps 覆盖
+    usage: new AiUsageService(handle, config.aiCredits),
   };
 
   let disposed = false;

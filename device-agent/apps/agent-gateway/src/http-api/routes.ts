@@ -21,6 +21,7 @@ import { createProductRoutes } from "./products-api";
 import { errorResponse } from "./responses";
 import type { HttpMethod, Route, RouteDescription } from "./route-table";
 import { createTimerRoutes } from "./timers-api";
+import { createUsageRoutes } from "./usage-api";
 import { createWorkflowRoutes, type WorkflowApiRuntime } from "./workflows-api";
 
 export const API_PREFIX = "/api";
@@ -86,6 +87,7 @@ export function createApiRouter(deps: ApiDeps, options: ApiRouterOptions = {}): 
     ...createPlatformRoutes(deps),
     ...createWorkflowRoutes(deps, options.workflowRuntime),
     ...createTimerRoutes({ manager: options.timers, logger: deps.logger }),
+    ...createUsageRoutes(deps),
   ].map((route) => ({ ...route, pattern: API_PREFIX + route.pattern }));
 
   // 既有的 prefixHttpRoutes 需要前缀；pattern 里已带 /api，所以前缀传空串

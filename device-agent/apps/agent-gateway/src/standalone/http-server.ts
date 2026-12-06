@@ -16,6 +16,7 @@ import { CONSOLE_ASSETS, CONSOLE_INDEX_HTML } from "../web/assets.generated";
 import { ConsoleAuth, isConsolePublicPath } from "./console-auth";
 import type { HealthRegistry } from "./health";
 import { type HttpSecurity, resolveHttpSecurity } from "./http-security";
+import { SsoService } from "./sso";
 
 export interface HttpServerHandle {
   url: string;
@@ -47,6 +48,8 @@ export interface HttpServerOptions {
   security?: HttpSecurity;
   /** 测试注入：默认按 `home` 自动建 ConsoleAuth（默认强制登录） */
   consoleAuth?: ConsoleAuth;
+  /** 测试注入：跳转式 SSO；默认从环境变量读取（未配置时端点回 501） */
+  sso?: SsoService;
   /** 测试注入：覆盖内联的控制台资源 */
   consoleAssets?: { indexHtml: string; assets: Record<string, { type: string; body: string }> };
 }
@@ -58,8 +61,13 @@ function errorBody(code: string, message: string, extra?: Record<string, unknown
   return Response.json({ code, message, ...extra }, { status: httpStatusFor(code) });
 }
 
-function jsonError(status: number, code: string, message: string): Response {
-  return Response.json({ code, message }, { status });
+function jsonError(
+  status: number,
+  code: string,
+  message: string,
+  details?: Record<string, unknown>,
+): Response {
+  return Response.json({ code, message, ...(details ? { details } : {}) }, { status });
 }
 
 function methodNotAllowed(allow: string): Response {
@@ -85,6 +93,8 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
   const version = opts.version ?? "0.5.1";
   const { hostname, token, tls } = opts.security ?? resolveHttpSecurity(opts);
   const auth = opts.consoleAuth ?? new ConsoleAuth({ home: opts.home });
+  // SSO 未注入时按环境变量自建：未配置 = 端点 501，而不是"假装有跳转链接"
+  const sso = opts.sso ?? new SsoService({ consoleUsername: auth.username });
   const consoleAssets = opts.consoleAssets ?? {
     indexHtml: CONSOLE_INDEX_HTML,
     assets: CONSOLE_ASSETS,
@@ -163,8 +173,40 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
 
     if (pathname === "/api/auth/login-url") {
       if (req.method !== "GET") return methodNotAllowed("GET");
-      // 课程实现只做账号口令；跳转式 SSO 留空但字段形状保持可扩展
-      return Response.json({ mode: "password", url: null });
+      const ssoIssue = sso.issue();
+      if (ssoIssue) return jsonError(ssoIssue.status, ssoIssue.code, ssoIssue.message);
+      const login = sso.createLoginUrl(new URL(req.url).origin);
+      return Response.json({
+        mode: "sso",
+        url: login.url,
+        state: login.state,
+        expiresAt: login.expiresAt,
+      });
+    }
+
+    // SSO 回调：校验 state → 签发 da_console_session → 302 回监控页。
+    // 校验失败一律 400 + 英文 code（state 缺失/伪造/过期/重放分开报）。
+    if (pathname === "/api/auth/callback") {
+      if (req.method !== "GET") return methodNotAllowed("GET");
+      const ssoIssue = sso.issue();
+      if (ssoIssue) return jsonError(ssoIssue.status, ssoIssue.code, ssoIssue.message);
+      const result = sso.handleCallback(new URL(req.url));
+      if (!result.ok) {
+        return jsonError(
+          result.status,
+          result.code ?? "SSO_CALLBACK_FAILED",
+          result.message ?? "SSO callback failed.",
+          result.details,
+        );
+      }
+      const issued = auth.issue(result.user ?? auth.username);
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: result.redirectTo ?? "/workspace/monitoring",
+          "set-cookie": auth.cookieHeader(issued.value, secure),
+        },
+      });
     }
 
     return jsonError(404, "NOT_FOUND", `no route for ${req.method} ${pathname}`);

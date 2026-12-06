@@ -42,8 +42,9 @@ afterAll(() => {
 });
 
 describe("建表", () => {
-  test("24 张业务表就绪", () => {
-    expect(countUserTables(handle)).toBe(24);
+  test("25 张业务表就绪", () => {
+    // 24 张指南核心表 + LU-13 的 ai_usage_records
+    expect(countUserTables(handle)).toBe(25);
   });
 
   test("checkHealth 只做 SELECT 1", () => {

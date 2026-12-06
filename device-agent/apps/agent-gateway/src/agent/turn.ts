@@ -18,6 +18,10 @@
  *   M5/LU-06 工具扩容、重建变贵时再上，届时 key 就是 `${sessionId}|${signature}`。
  */
 import { join } from "node:path";
+import {
+  type AiUsageService,
+  AiUsageServiceError,
+} from "@device-agent/persistence/ai-usage-service";
 import type { DatabaseHandle } from "@device-agent/persistence/db/client";
 import type { DeviceService } from "@device-agent/persistence/device-service";
 import type { WorkflowService } from "@device-agent/persistence/workflow-service";
@@ -144,6 +148,12 @@ export interface TurnServiceOptions {
   /** 副作用工具的审批通道（不传 = 默认拒绝） */
   requestApproval?: ApprovalHandler;
   preauthorizedTools?: readonly string[];
+  /**
+   * AI 用量计量（LU-13 / FR-13）。回合结束记一笔 token 账（成功/失败/取消都记）；
+   * 不传 = 不记账（单测默认安静，网关启动时一定注入）。
+   * 记账失败只写 error 日志，绝不把异常抛回对话链路。
+   */
+  usage?: AiUsageService;
 }
 
 const DEFAULT_MAX_MESSAGE_CHARS = 16_000;
@@ -183,6 +193,7 @@ export class TurnService {
   private workflows?: WorkflowService;
   private readonly requestApprovalHandler?: ApprovalHandler;
   private readonly preauthorizedTools?: readonly string[];
+  private readonly usage?: AiUsageService;
   private readonly service: DeviceService;
   private readonly allowedTools: readonly string[];
   private readonly logger: Logger;
@@ -208,6 +219,7 @@ export class TurnService {
     this.workflows = options.workflows;
     this.requestApprovalHandler = options.requestApproval;
     this.preauthorizedTools = options.preauthorizedTools;
+    this.usage = options.usage;
     this.logger = options.logger;
     this.modelConfig = options.config.models.agent;
     this.sessionStore = options.sessionStore ?? new SessionStore(join(options.home, "pi-sessions"));
@@ -435,6 +447,9 @@ export class TurnService {
     const finalText = terminal ? contentText(terminal.content) : "";
     const usage = toReplyUsage(terminal?.usage);
 
+    // LU-13：回合结束记一笔 token 账。失败/取消也记——失败回合同样烧了 prompt token。
+    if (usage) this.recordUsage(request.sessionId, status, usage);
+
     // 落盘放在回合结束后统一写；失败回合中已完成的消息同样要留下（历史必须真实）。
     // 提示词任务（ephemeral）是临时会话：既不读历史，也不写盘。
     let persistedMessages = 0;
@@ -477,6 +492,36 @@ export class TurnService {
       errorCode,
       usage,
     };
+  }
+
+  /**
+   * 记一笔用量账（LU-13）。token 三件套直接来自 assistant 消息的 usage；
+   * 记账异常只写 error 日志，绝不冒泡——账本坏了也不能让对话失败。
+   */
+  private recordUsage(
+    sessionId: string,
+    status: TurnStatus,
+    usage: NonNullable<AgentReplyEvent["usage"]>,
+  ): void {
+    const recorder = this.usage;
+    if (!recorder) return;
+    try {
+      recorder.record({
+        sessionId,
+        provider: this.modelConfig.provider,
+        model: this.model.id,
+        status,
+        promptTokens: usage.promptTokens ?? 0,
+        completionTokens: usage.completionTokens ?? 0,
+        totalTokens: usage.totalTokens ?? 0,
+      });
+    } catch (error) {
+      this.logger.error("ai usage record failed", {
+        sessionId,
+        code: error instanceof AiUsageServiceError ? error.code : "AI_USAGE_RECORD_FAILED",
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /** 作用域内的设备与允许的命令 ID（来自产品 DeviceSpec，作为数据注入提示词）。 */

@@ -15,6 +15,13 @@
       "when": 1795844509508,
       "tag": "0001_keen_red_ghost",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796548723190,
+      "tag": "0002_wandering_magneto",
+      "breakpoints": true
     }
   ]
 }

@@ -6,6 +6,8 @@ dist/
 
 # 运行态（含 config.json 密钥、sqlite、日志）
 .device_agent/
+# 临时验证用的运行态目录（.device_agent_m9f 等），不得入库
+.device_agent*/
 workspace/
 
 # 测试与覆盖率产物

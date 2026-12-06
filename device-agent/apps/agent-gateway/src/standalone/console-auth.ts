@@ -78,6 +78,9 @@ const PUBLIC_EXACT = new Set([
   "/api/auth/login",
   "/api/auth/logout",
   "/api/auth/login-url",
+  // SSO 回调由 IdP 直接 302 过来，浏览器此时还没有会话 cookie，
+  // 漏了这条豁免就变成"跳转链路自己把自己拦在 401"。
+  "/api/auth/callback",
 ]);
 
 export function isConsolePublicPath(pathname: string): boolean {

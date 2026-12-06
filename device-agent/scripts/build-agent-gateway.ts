@@ -58,3 +58,16 @@ if (existsSync(drizzleSrc)) {
 
 const size = existsSync(outfile) ? statSync(outfile).size : 0;
 process.stdout.write(`[build] done: ${outfile} (${(size / 1024 / 1024).toFixed(1)} MB)\n`);
+
+// ---- 发布清单（LU-13 / FR-16）：哈希 + 大小 + 构建时间 + 版本 + HMAC-SHA256 ----
+// 放在最后一步：必须覆盖 exe 与随包分发的 drizzle/，且 dist 已清空重建。
+// 未设置 DEVICE_AGENT_RELEASE_KEY 时仍产出清单（哈希可校验），但标记为未签名版本。
+const signed = Bun.spawnSync(["bun", "scripts/sign-release.ts"], {
+  cwd: root,
+  stdout: "inherit",
+  stderr: "inherit",
+});
+if (signed.exitCode !== 0) {
+  process.stderr.write(`[build] release manifest failed with exit ${signed.exitCode}\n`);
+  process.exit(signed.exitCode ?? 1);
+}

@@ -4,6 +4,7 @@
  * 显式注入而不是全局单例：HTTP 层只依赖这几个门面，单测可以直接塞临时库、
  * 假 health，不需要起整个网关。
  */
+import type { AiUsageService } from "@device-agent/persistence/ai-usage-service";
 import type { DeviceService } from "@device-agent/persistence/device-service";
 import type { DeviceAgentConfig } from "@device-agent/shared/device-agent-config";
 
@@ -34,4 +35,9 @@ export interface ApiDeps {
   timerManager?: TimerManager;
   /** 日志目录（运行态 home）。存在时工具目录会多出 `query_service_logs`。 */
   logDir?: string;
+  /**
+   * AI 用量计量（LU-13）。不传 = 计量未接线，
+   * `/api/usage/summary` 明确返回 501 `USAGE_METERING_UNAVAILABLE`。
+   */
+  usage?: AiUsageService;
 }
