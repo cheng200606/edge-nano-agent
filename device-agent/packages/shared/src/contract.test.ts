@@ -88,7 +88,10 @@ describe("工具描述符", () => {
   test("按名字查得到，分组正确", () => {
     expect(getAgentToolDescriptor("use_command")?.group).toBe("device");
     expect(getAgentToolDescriptor("save_workflow")?.group).toBe("workflow");
-    expect(getAgentToolDescriptor("set_timer")?.group).toBe("timer");
+    expect(getAgentToolDescriptor("schedule_task")?.group).toBe("timer");
+    expect(getAgentToolDescriptor("remember_memory")?.group).toBe("memory");
+    expect(getAgentToolDescriptor("read_file")?.group).toBe("workspace");
+    expect(getAgentToolDescriptor("use_skill")?.group).toBe("skill");
     expect(getAgentToolDescriptor("nope")).toBeUndefined();
   });
 
@@ -100,7 +103,60 @@ describe("工具描述符", () => {
   });
 
   test("写文件类工具要求审批", () => {
-    expect(getAgentToolDescriptor("write_workspace_file")?.approval).toBe("always");
+    expect(getAgentToolDescriptor("write_file")?.approval).toBe("always");
+    expect(getAgentToolDescriptor("execute_command")?.approval).toBe("always");
     expect(getAgentToolDescriptor("inspect_device")?.approval).toBe("never");
+  });
+
+  /**
+   * 防复发：注册表曾只有 10 条而实际装配 19 个工具，导致控制台
+   * 有 12 个工具的分组显示 unknown、审批回落成 never（包括 write_file）。
+   * 这里把「代码里真实存在的工具名」钉死，少登记一个就红。
+   */
+  test("所有真实存在的工具都已登记", () => {
+    const REAL_TOOL_NAMES = [
+      // 设备组
+      "inspect_device",
+      "use_command",
+      "list_devices",
+      "list_product_devices",
+      "query_metric_page",
+      "query_event_page",
+      "aggregate_device_history",
+      "update_device_state",
+      "log_event",
+      "query_service_logs",
+      // 记忆组
+      "remember_memory",
+      "search_memory",
+      "list_memories",
+      "forget_memory",
+      // 工作区组
+      "read_file",
+      "write_file",
+      "list_directory",
+      "execute_command",
+      // 定时组
+      "schedule_task",
+      "list_scheduled_tasks",
+      "update_scheduled_task",
+      "cancel_scheduled_task",
+      // 工作流组
+      "save_workflow",
+      "list_workflows",
+      "set_workflow_enabled",
+      "delete_workflow",
+      // 技能组
+      "use_skill",
+    ] as const;
+
+    const missing = REAL_TOOL_NAMES.filter((name) => getAgentToolDescriptor(name) === undefined);
+    expect(missing).toEqual([]);
+    // 反向：注册表里不允许留已删除工具的幽灵条目
+    const registered = listAgentToolDescriptors().map((d) => d.name);
+    const ghosts = registered.filter(
+      (name) => !(REAL_TOOL_NAMES as readonly string[]).includes(name),
+    );
+    expect(ghosts).toEqual([]);
   });
 });
