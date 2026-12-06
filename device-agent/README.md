@@ -47,11 +47,28 @@ bun run start             # 起网关（127.0.0.1:3000；需演示设备时用 b
 curl -s localhost:3000/readyz      # readiness：database + mqtt 都 ready 才 200
 curl -s localhost:3000/api/version
 
+# 控制台默认强制登录：先换 12h 会话 cookie，再访问业务 API
+curl -c cookies.txt -X POST localhost:3000/api/auth/login \
+  -H 'content-type: application/json' \
+  -d '{"username":"admin","password":"demo-console"}'
+curl -b cookies.txt -s localhost:3000/api/products
+
 # Agent 单轮（SSE 流式）
-curl -N -X POST localhost:3000/api/chat \
+curl -b cookies.txt -N -X POST localhost:3000/api/chat \
   -H 'content-type: application/json' \
   -d '{"sessionId":"s1","message":"列出当前产品的设备"}'
 ```
+
+### 控制台（M9 / LU-12）
+
+`bun run demo` 或 `bun run start` 后打开 `http://127.0.0.1:3000/login`：
+
+- 账号 `admin`；口令取 `DEVICE_AGENT_CONSOLE_PASSWORD`。`bun run demo` 默认用 `demo-console`；`bun run start` 未设置时会生成 `<home>/secrets/console-password`
+- 九个 workspace 路由：监控 / 设备 / 创建产品 / 工具 / 工作流 / 定时 / 日志 / 设置 / A2A，外加“关于”；对话页支持 SSE 流式与 5 种提示词任务
+- 未登录访问 `/api/*` 返回 401；豁免只有 `/livez` `/readyz` `/health` `/api/version` `/api/auth/*` `/assets/*` `/login`
+- 静态资源带内容 hash + `immutable`，`index.html` 用 `no-store`，深链回退到 SPA
+- 改完 `web/` 跑 `bun run web:embed`（`bun run build` 会自动跑），把 HTML/JS/CSS 内联成 TypeScript 常量，单文件 exe 才能自带控制台
+
 
 首次启动会自动：
 
@@ -72,7 +89,8 @@ curl -N -X POST localhost:3000/api/chat \
 | `bun run db:migrate` | 对**真实运行库**执行迁移（`<home>/device_agent.sqlite`），用于手动修复 / 升级既有环境 |
 | `bun run db:generate` | 改 schema 后生成增量迁移 |
 | `bun run config:schema` | 从 zod schema 生成 `config/config.schema.json`（随包分发的配置 JSON Schema） |
-| `bun run build` | 编译单文件可执行：`dist/device-agent.exe`（含 drizzle 副本） |
+| `bun run build` | 编译单文件可执行：`dist/device-agent.exe`（先自动 `web:embed`，含 drizzle 副本） |
+| `bun run web:embed` | 把 `web/{index.html,app.js,app.css}` 内联成 `src/web/assets.generated.ts` |
 | `bun run e2e:m3` | 真实 broker 上的设备、工具和回执闭环（broker 没起会自启） |
 | `bun run verify:m4` | SSE、会话与优雅关闭验收（不依赖 broker） |
 | `bun run verify:merge` | 合并探活：既有路由与新增路由共存（18 项断言） |
@@ -283,7 +301,7 @@ mock 从 system prompt 读产品作用域 → 发起 `list_devices` → 工具�
 2. **非法路径参数返回 404 而不是 400**：对方的 `prefixHttpRoutes` 用 `^[A-Za-z0-9_-]+$` 白名单过滤，`%2F`、`..` 根本进不到 handler
 3. **405 响应体用对方的形状** `{code, message}` + `Allow` 头，不再带 `details.allow`
 
-测试基线因此从移植前的 513 降到 **429**：部分用例被对方的等价（且更严格）用例替代，功能未减少。此后补 `query_service_logs` 与 HTTP drain 用例，当前为 **433**。
+测试基线因此从移植前的 513 降到 **429**：部分用例被对方的等价（且更严格）用例替代，功能未减少。此后补 `query_service_logs` 与 HTTP drain 用例（433），M9 又加 13 条，当前为 **446**。
 
 ---
 
@@ -395,20 +413,22 @@ device-agent/
 | M6 通道与 API | LU-07 | ✅ HTTP/SSE + REST + TLS + 优雅关闭；IM / A2A / 语音通道未接（设计走查） |
 | M7 工作流 | LU-09 | ✅ 5 触发器 / 8 操作符 / 7 动作 / 6 节点 + 去重 + 防自激 |
 | M8 定时 + 技能 | LU-10 | ✅ 3 种调度 + 自写 cron + 策略快照 + `SKILL.md` 校验 |
-| M9 控制台 + 发布 | LU-12 / LU-13 | 🔶 LU-13 打包可执行与迁移已验；**LU-12 控制台未做**（未创建 `web/`），计量与正式分发未实现 |
+| M9 控制台 + 发布 | LU-12 / LU-13 | ✅ LU-12：九路由控制台 + `console-auth`（HMAC cookie / 12h / 默认强制）+ FR-27 五类提示词任务 + 静态托管与 embed；LU-13：单文件编译与迁移已验，计量与正式分发未实现 |
 
-### 交付状态（2026-12-05 实测）
+### 交付状态（2026-12-06 实测，M9 后）
 
 - 课程交付物已产出：`docs/边缘计算课程报告.docx`（约 32 页 / 14 表）、`docs/答辩PPT.pptx`（12 页 16:9）、`docs/演示话术脚本.md`（521 行，含翻车补救与 Q&A）
-- `bun run lint` **exit 0**（1 warning / 10 infos，均非阻断）；`beca801` 起 `biome.json` 的 `$schema` 已与 CLI 2.4.5 对齐
+- 质量门：`bun test` **446 pass / 0 fail**（31 文件 / 1521 expect）；`bun run lint` **exit 0**（166 文件，1 warning / 9 infos，均非阻断）；`verify:m4` 16 项、`verify:merge` 18 项、`e2e:m3` 16 项、`verify:transport` 全 PASS
 
 ---
 
 ## 11. 课程验收
 
-- `bun run verify:transport`：HTTP/TLS、防止误降级、请求 ID 与超时强制关闭。
-- `bun run build && bun run verify:package`：独立目录运行可执行文件和迁移。
-- `bun run verify:sdk`：用上一步打出的网关下载并实际运行四种客户端。
+- 控制台：`curl -s -o /dev/null -w '%{http_code}' localhost:3000/api/products` → **401**；`POST /api/auth/login` 拿 cookie 后同一请求 → **200**；`/login` → 200。
+- 提示词任务：`POST /api/chat -d '{"promptTask":"device.modeling","tools":"none"}'` → 200 SSE；`tools:"all"` → 400 `PROMPT_TASK_REQUIRES_NO_TOOLS`。
+- `bun run verify:transport`：HTTP/TLS、cookie 与 Bearer 两条鉴权通道、请求 ID 与超时强制关闭。
+- `bun run build && bun run verify:package`：独立目录运行可执行文件和迁移（控制台已 embed，不依赖外部 `web/`）。
+- `bun run verify:sdk`：用上一步打出的网关下载并实际运行四种客户端（需要 python 与 C 工具链）。
 - `bash tests/e2e.sh`：六个运行场景的统一入口；工作流与定时执行由 177 条自动化测试覆盖。工具链和实测边界见[答辩与验收](docs/答辩与验收.md)。
 
 外部监听要求 API token 与 TLS；配置方式见答辩文档。SDK 包不含令牌，客户端运行时读取环境变量。

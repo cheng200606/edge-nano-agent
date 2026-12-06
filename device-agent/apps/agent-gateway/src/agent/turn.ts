@@ -87,6 +87,11 @@ export interface TurnRequest {
     toolNames?: readonly string[];
     skillNames?: readonly string[];
   };
+  /**
+   * 临时回合（FR-27 提示词任务）：不读历史、不落盘。
+   * 与 `executionPolicy.toolNames = []` 配合，就是指南要求的「tools=none + 临时会话」。
+   */
+  ephemeral?: boolean;
 }
 
 export interface TurnRunOptions {
@@ -288,28 +293,36 @@ export class TurnService {
       options.onEvent?.(event);
     };
 
-    const loaded = this.sessionStore.load(request.sessionId);
-    // executionPolicy 优先于网关配置：空数组 = 一个工具都不给（谨慎优先）
-    const allowedTools = request.executionPolicy?.toolNames ?? this.allowedTools;
-    const tools = createAgentTools({
-      service: this.service,
-      logger: this.logger,
-      scope: request,
-      allowedTools,
-      dispatcher: this.dispatcher,
-      database: this.database,
-      sessionId: request.sessionId,
-      skills: this.skills,
-      allowedSkillNames: request.executionPolicy?.skillNames,
-      timerManager: this.timerManager,
-      workspaceRoot: this.workspaceRoot,
-      workflows: this.workflows,
-      requestApproval: this.requestApprovalHandler,
-      preauthorizedTools: this.preauthorizedTools,
-      // 定时工具建任务时要把"本回合真实可用的工具"冻结成快照，此时列表还没算完
-      finalToolNames: () => toolNamesOf(tools),
-      logDir: this.home,
-    });
+    const loaded = request.ephemeral
+      ? { messages: [] as AgentMessage[] }
+      : this.sessionStore.load(request.sessionId);
+    // executionPolicy 优先于网关配置：**显式空数组 = 一个工具都不给**。
+    // 注意：`createAgentTools` 把「空数组」当「不裁剪」，所以这里必须先分流，
+    // 否则定时任务的空策略快照会变成全量权限（fail-open）。
+    const policyToolNames = request.executionPolicy?.toolNames;
+    const denyAllTools = policyToolNames !== undefined && policyToolNames.length === 0;
+    const allowedTools = policyToolNames ?? this.allowedTools;
+    const tools = denyAllTools
+      ? []
+      : createAgentTools({
+          service: this.service,
+          logger: this.logger,
+          scope: request,
+          allowedTools,
+          dispatcher: this.dispatcher,
+          database: this.database,
+          sessionId: request.sessionId,
+          skills: this.skills,
+          allowedSkillNames: request.executionPolicy?.skillNames,
+          timerManager: this.timerManager,
+          workspaceRoot: this.workspaceRoot,
+          workflows: this.workflows,
+          requestApproval: this.requestApprovalHandler,
+          preauthorizedTools: this.preauthorizedTools,
+          // 定时工具建任务时要把"本回合真实可用的工具"冻结成快照，此时列表还没算完
+          finalToolNames: () => toolNamesOf(tools),
+          logDir: this.home,
+        });
     const toolNames = toolNamesOf(tools);
     const scope = this.collectScope(request.productId);
     const systemPrompt = buildSystemPrompt({
@@ -422,17 +435,21 @@ export class TurnService {
     const finalText = terminal ? contentText(terminal.content) : "";
     const usage = toReplyUsage(terminal?.usage);
 
-    // 落盘放在回合结束后统一写；失败回合中已完成的消息同样要留下（历史必须真实）
+    // 落盘放在回合结束后统一写；失败回合中已完成的消息同样要留下（历史必须真实）。
+    // 提示词任务（ephemeral）是临时会话：既不读历史，也不写盘。
     let persistedMessages = 0;
-    try {
-      persistedMessages = this.sessionStore.append(request.sessionId, collected).appended;
-    } catch (error) {
-      const failure = asError(error);
-      this.logger.error("session persist failed", {
-        sessionId: request.sessionId,
-        code: error instanceof SessionStoreError ? error.code : TURN_ERRORS.SESSION_PERSIST_FAILED,
-        error: failure.message,
-      });
+    if (!request.ephemeral) {
+      try {
+        persistedMessages = this.sessionStore.append(request.sessionId, collected).appended;
+      } catch (error) {
+        const failure = asError(error);
+        this.logger.error("session persist failed", {
+          sessionId: request.sessionId,
+          code:
+            error instanceof SessionStoreError ? error.code : TURN_ERRORS.SESSION_PERSIST_FAILED,
+          error: failure.message,
+        });
+      }
     }
 
     if (usage) emit({ kind: "usage", usage });

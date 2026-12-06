@@ -16,14 +16,14 @@
 - 目录约定（指南 README §6）：`apps/agent-gateway/`（唯一可执行应用）+ `packages/{shared,persistence,iot-platform,prompts,skitter}` + `web/`；运行态 `.device_agent/`（config.json / device_agent.sqlite / logs）不提交
 - MQTT broker：EMQX 5.x 或 Mosquitto（M3/LU-04 起需要）；**本机用真实 mosquitto 2.1.4，项目托管在 1884**（1883 被安装器服务占用，停止需管理员，故避开）
 
-## 进度（截至 2026-12-06；代码基线 `49f0e89`，其后提交均为文档修正）
+## 进度（截至 2026-12-06；M9 代码已在本仓库 `main` 落地）
 代码位于 `device-agent/`。**注意本仓库有两条并行开发线，当前主线是在对方那条线上补齐的**：
 
 > 2026-12-03 另一条线推了 `f4091f1` / `e35b8ec`（scoped device tools + TLS + SDK 打包校验 + `docs/答辩与验收.md`、`docs/课程覆盖矩阵.md`、`tests/e2e.sh`）。
 > 我方原线在 `feat/m5-m8`（`25c93cc`，96 文件，513 测试）。经用户决定：**以 `e35b8ec` 为准，只把对方没有的模块移植上去**。
 > 移植结果见 `94b2210`（80 文件，+19762/−72）。
 
-已完成里程碑（M0–M8）：
+已完成里程碑（M0–M9）：
 - **M0 / LU-01 骨架** ✅ 10 域配置（`.strict()` 拒未知域）、JSONL 日志 ≤8KB、`/livez` + `/readyz` 语义分离、默认只监听 127.0.0.1、CLI 分派
 - **M1 / LU-02 契约层** ✅ DeviceSpec（7 类型/3 事件类型/telemetry 兼容）、spec→TypeBox、10 个 MQTT 主题模板、工具描述符、会话 ID 校验
 - **M2 / LU-03 持久化** ✅ 24 张表 Drizzle schema + drizzle-kit 迁移 + `DeviceService` 门面（幂等注册、游标分页、命令台账四态、事务级联删除）
@@ -33,20 +33,23 @@
 - **M6 / LU-07 REST** ✅ 产品/设备/事件/标签/命令/运维 + 工作流/定时端点；405 + `Allow` 头；`/api/config` 递归脱敏；优雅关闭（drain → 等空闲 → 逐层关闭）
 - **M7 / LU-09 工作流** ✅ 5 触发器 / 8 操作符 / 7 动作 / 6 节点；六条图校验；去重键；防自激三道防线；陈旧 running 启动收敛
 - **M8 / LU-10 定时 + 技能** ✅ 自写 5 字段 cron（含时区、DST 多候选）+ 3 种调度类型 + 调度器（单轮 20 / 并发 8 / misfire）+ 策略快照；`SKILL.md` 校验、路径逃逸拒绝、`use_skill`
+- **M9 / LU-12 控制台** ✅ `web/` 零依赖单页（九个 workspace 路由 + 登录）：监控/设备/对话、创建产品、工具、工作流启停与运行记录、定时、日志、设置、A2A 边界、关于；静态托管（hash 资源 / `index` no-store / SPA 回退 / `web:embed` 内联进单文件 exe）；`console-auth`（HMAC-SHA256 `da_console_session`，12h，HttpOnly + SameSite=Lax，默认强制）；FR-27 五类提示词任务（tools=none + 临时会话）
 
-质量门（2026-12-06 实测）：
-- `bun test` **433 pass / 0 fail**（30 文件）
+质量门（2026-12-06 实测，M9 后）：
+- `bun test` **446 pass / 0 fail**（31 文件，1521 expect）
 - `bun run typecheck` **0 error**
-- `bun run lint` **exit 0**（160 文件，1 warning / 10 infos，均非阻断）
-- 回归脚本：`bun run db:check` OK、`bun run e2e:m3` OK、`bun run verify:m4` OK、`bun run verify:merge` 18 项 OK
+- `bun run lint` **exit 0**（166 文件，1 warning / 9 infos，均非阻断）
+- 回归脚本：`bun run db:check` OK、`bun run e2e:m3` OK（16 项）、`bun run verify:m4` OK（16 项）、`bun run verify:merge` OK（18 项 + 401 鉴权）、`bun run verify:transport` OK（cookie/Bearer/TLS）、`bun run verify:package` OK
 
 尚未完成（如实记录）：
-- **M9 / LU-12 控制台**：本轮未做（未创建 `web/`），按计划后续补齐
-- **课程交付物**：✅ 已产出 —— `docs/边缘计算课程报告.docx`（32 页）、`docs/答辩PPT.pptx`（12 页 16:9）、`docs/演示话术脚本.md`（521 行，含翻车补救与 Q&A）
+- **LU-13 计量与正式分发**：AI 用量计费、release manifest 签名未做（单文件编译与 drizzle sidecar 已验）
+- **工作流画布 / A2A / IM / 语音**：按设计边界未实现；`/api/a2a/agents` 返回 `implemented=false`，不伪造在线列表
+- **`bash tests/e2e.sh` 的 SDK 段**：本机缺 python + C 工具链，会在 `verify:sdk` 中断；答辩前需装工具链或按 SKIP 处理
 - `/api/tool-catalog` 只列真实装配的 19 个，不是描述符表全量（刻意如此：目录必须与实际可用性一致）
 
 ## 硬性规则（评分红线，违反即扣分）
 - **L1 契约一致**（占 20%）：接口路径、工具名、配置项必须与原系统相同；端口 3000 默认只监听 127.0.0.1（写死 0.0.0.0 是安全事故）；`/livez` 不查库、`/readyz` 语义分离
+- **控制台默认强制登录**：未带 `da_console_session` 的 `/api/*` 必须 401；豁免只有 `/livez` `/readyz` `/health` `/api/version` `/api/auth/*` `/assets/*` `/login`。禁止"本地演示不设防"的默认值；脚本/第三方客户端用 Bearer token 或先 `POST /api/auth/login` 换 cookie
 - Biome 0 error；禁 `console.*`（用 logger）；禁 `any`；错误必带 `code`（不能 `unknown error` 兜底）；服务端文案禁硬编码中文
 - JSONL 日志单行 ≤ 8 KB；模块边界：`shared` 不得 import `persistence`（`lint:boundaries` 挡）
 - 状态必须落库：先建 5 张核心表（products / product_versions / devices / device_events / device_commands）跑通再扩 22 张；幂等三件套 = 唯一键 + INSERT OR IGNORE + 去重表；SQLite 必须开 WAL
@@ -62,10 +65,12 @@
 - **11.29–12.02**：M5–M8 在我方 `feat/m5-m8` 线上完成（17 工具 / 完整 REST / 工作流引擎 / 定时+技能），513 pass
 - **12.03**：另一条线推 `e35b8ec`（scoped device tools + TLS + SDK 打包 + 答辩文档 + `tests/e2e.sh`）
 - **12.05**：用户裁决「以 `e35b8ec` 为准，只补它没有的」，移植得到 `94b2210`，随后 `65eb8dd` 修文档、`beca801` 对齐 biome schema（429 pass，main）
+- **12.06**：M9 落地（console-auth → FR-27 → 九页控制台 + 静态托管 / embed），446 pass；控制台改为默认强制登录，验收脚本统一用 `scripts/console-session.ts` 换 cookie
 
 **剩余项（截止 12-07）**：
-1. **M9 / LU-12 控制台**（未创建 `web/`）—— 本轮先不做，按计划后续补齐；若时间不够，按裁剪方案只做设计说明
-2. **课程交付物**：报告 docx、答辩 PPT、现场演示话术 —— 优先级最高，代码已可交付
+1. **课程交付物**：PPT 第 4/6/8/9/11 页与报告 docx（8.1、6.2、表 2-2/3/7/8/10）已按 M9 刷新；答辩前再核一遍版式与页码
+2. **答辩机准备**：`bash tests/e2e.sh` 的 SDK 段仍依赖 python + C 工具链；可选装工具链或改成缺工具链时 SKIP
+3. **设计边界不交付**：工作流画布、A2A、IM、语音（`/api/a2a/agents` 明确 `implemented=false`）
 
 原裁剪原则仍适用：单元超期立即砍到"验收命令能跑"的最小实现；契约先定死、状态落库、异常分支必写（指南 §7 三件事）。
 
@@ -80,6 +85,7 @@
 - **MQTT：真实 mosquitto 2.1.4**，装在 `D:\dsh\bianyuan\mosquitto`，项目托管启动在 **1884**
   - 1883 被安装器注册的 Windows 服务占用（SYSTEM 身份），停止需 UAC 管理员权限，故避开而不是复用
   - 启动/停止：`powershell -ExecutionPolicy Bypass -File device-agent/scripts/mqtt-broker.ps1 start|stop|status`
+- **控制台口令与会话密钥**：`DEVICE_AGENT_CONSOLE_PASSWORD`（≥8 字符）、`DEVICE_AGENT_CONSOLE_SECRET`（≥32 字符）；不设置时自动生成到 `<home>/secrets/console-password` 与 `console-session-secret`（0600，不入库）。账号固定 `admin`（可用 `DEVICE_AGENT_CONSOLE_USER` 改）
 - pip / PyPI 与 Docker Hub 均不可达；Python 依赖只能在已有镜像里用
 - 仓库 PUBLIC，老师课件/需求说明书不得入库
 

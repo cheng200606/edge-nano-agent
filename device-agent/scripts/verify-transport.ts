@@ -5,11 +5,15 @@ import { join } from "node:path";
 import { loadDefaultDeviceAgentConfig } from "@device-agent/shared/device-agent-config";
 import { createMockStreamFn } from "../apps/agent-gateway/src/agent/model-mock";
 import { startGateway } from "../apps/agent-gateway/src/gateway";
+import { ConsoleAuth } from "../apps/agent-gateway/src/standalone/console-auth";
 import { createHealthRegistry } from "../apps/agent-gateway/src/standalone/health";
 import { resolveHttpSecurity } from "../apps/agent-gateway/src/standalone/http-security";
 import { createHttpServer } from "../apps/agent-gateway/src/standalone/http-server";
+import { createConsoleFetch, ensureConsolePassword } from "./console-session";
 
 const home = mkdtempSync(join(tmpdir(), "da-transport-"));
+const CONSOLE_PASSWORD = "console-test-password";
+ensureConsolePassword();
 try {
   const key = join(home, "key.pem");
   const cert = join(home, "cert.pem");
@@ -68,26 +72,51 @@ try {
     security,
     config: loadDefaultDeviceAgentConfig(),
     health: createHealthRegistry(),
+    consoleAuth: new ConsoleAuth({ home, secret: "s".repeat(32), password: CONSOLE_PASSWORD }),
+    resources: async () => Response.json({ ok: true }),
   });
   try {
     assert.ok(server.url.startsWith("https://127.0.0.1:"));
     const tls = { ca: readFileSync(cert, "utf8") };
-    const denied = await fetch(new URL("/api/version", server.url), {
-      tls,
-      signal: AbortSignal.timeout(3000),
-    });
+    const request = (path: string, init: RequestInit = {}) =>
+      fetch(new URL(path, server.url), { ...init, tls, signal: AbortSignal.timeout(3000) });
+
+    // 探针与版本号免鉴权（否则运维探活与登录页都进不来）
+    const publicVersion = await request("/api/version");
+    assert.equal(publicVersion.status, 200);
+    assert.equal((await publicVersion.json()).version, "0.5.1");
+
+    // 业务 API 未带会话 → 401 + code
+    const denied = await request("/api/products");
     assert.equal(denied.status, 401);
     assert.equal((await denied.json()).code, "UNAUTHORIZED");
-    const allowed = await fetch(new URL("/api/version", server.url), {
-      tls,
-      signal: AbortSignal.timeout(3000),
+
+    // Bearer token 是脚本/第三方客户端的第二条通道
+    const bearer = await request("/api/products", {
       headers: { authorization: `Bearer ${token}` },
     });
-    assert.equal(allowed.status, 200);
-    assert.match(allowed.headers.get("x-request-id") ?? "", /^[a-f0-9-]{36}$/);
-    assert.notEqual(allowed.headers.get("x-request-id"), denied.headers.get("x-request-id"));
-    assert.equal((await allowed.json()).version, "0.5.1");
-    process.stdout.write("PASS HTTP TLS modes, trusted HTTPS, auth and request correlation\n");
+    assert.equal(bearer.status, 200);
+    assert.equal((await bearer.json()).ok, true);
+
+    // 控制台 cookie：登录 → HttpOnly/SameSite → 带 cookie 访问
+    const login = await request("/api/auth/login", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: CONSOLE_PASSWORD }),
+    });
+    assert.equal(login.status, 200);
+    const setCookie = login.headers.get("set-cookie") ?? "";
+    assert.match(setCookie, /da_console_session=[^;]+/);
+    assert.match(setCookie, /HttpOnly/);
+    assert.match(setCookie, /SameSite=Lax/);
+    const cookie = /da_console_session=[^;]+/.exec(setCookie)?.[0];
+    assert.ok(cookie);
+    const withCookie = await request("/api/products", { headers: { cookie } });
+    assert.equal(withCookie.status, 200);
+
+    assert.match(withCookie.headers.get("x-request-id") ?? "", /^[a-f0-9-]{36}$/);
+    assert.notEqual(withCookie.headers.get("x-request-id"), denied.headers.get("x-request-id"));
+    process.stdout.write("PASS HTTP TLS modes, console cookie auth, bearer auth and correlation\n");
   } finally {
     await server.close(true);
   }
@@ -102,8 +131,9 @@ try {
     streamFn: slow,
   });
   try {
+    const apiFetch = createConsoleFetch(gw.server.url);
     const sessionId = "forced-shutdown";
-    const response = await fetch(new URL("/api/chat", gw.server.url), {
+    const response = await apiFetch("/api/chat", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({

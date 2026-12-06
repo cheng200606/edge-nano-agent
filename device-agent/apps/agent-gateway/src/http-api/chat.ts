@@ -23,7 +23,11 @@
  */
 import type { AgentReplyEvent } from "@device-agent/shared/session-contract";
 import { validateSessionId } from "@device-agent/shared/session-contract";
-
+import {
+  buildPromptTaskMessage,
+  isPromptTaskKind,
+  type PromptTaskKind,
+} from "../agent/prompt-tasks";
 import { SessionStoreError } from "../agent/session-store";
 import { TurnError, type TurnRequest, type TurnService } from "../agent/turn";
 import type { Logger } from "../utils/logger";
@@ -38,6 +42,8 @@ export const CHAT_ERRORS = {
   MESSAGE_NOT_STRING: "CHAT_MESSAGE_NOT_STRING",
   MESSAGE_TOO_LONG: "CHAT_MESSAGE_TOO_LONG",
   PRODUCT_ID_INVALID: "CHAT_PRODUCT_ID_INVALID",
+  PROMPT_TASK_UNKNOWN: "PROMPT_TASK_UNKNOWN",
+  PROMPT_TASK_REQUIRES_NO_TOOLS: "PROMPT_TASK_REQUIRES_NO_TOOLS",
   TURN_FAILED: "CHAT_TURN_FAILED",
 } as const;
 
@@ -57,6 +63,8 @@ export interface ChatHandlerOptions {
   logger: Logger;
   /** 单条消息最大字符数；超限在流式开始前就 400，避免把整本书塞进上下文 */
   maxMessageChars?: number;
+  /** 云端模式：提示词任务必须显式 `tools: "none"`（指南 LU-12） */
+  cloudMode?: boolean;
 }
 
 export type ChatHandler = (req: Request) => Promise<Response>;
@@ -99,6 +107,7 @@ function classifyFailure(error: unknown): { code: string; message: string } {
 export function createChatHandler(options: ChatHandlerOptions): ChatHandler {
   const { turn, logger } = options;
   const maxMessageChars = options.maxMessageChars ?? DEFAULT_MAX_MESSAGE_CHARS;
+  const cloudMode = options.cloudMode ?? false;
 
   return async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
@@ -122,29 +131,77 @@ export function createChatHandler(options: ChatHandlerOptions): ChatHandler {
       return jsonError(400, CHAT_ERRORS.BODY_NOT_OBJECT, "request body must be a JSON object");
     }
 
-    const rawSessionId = typeof body.sessionId === "string" ? body.sessionId : "";
-    const sessionValidation = validateSessionId(rawSessionId);
-    if (!sessionValidation.ok) {
-      return jsonError(
-        400,
-        sessionValidation.code ?? "SESSION_ID_INVALID",
-        sessionValidation.message ?? "invalid sessionId",
-      );
+    // ---- FR-27 提示词任务：tools 必须是 none，会话临时 ----
+    let promptTask: PromptTaskKind | undefined;
+    const promptTaskRaw = body.promptTask;
+    if (promptTaskRaw !== undefined) {
+      if (!isPromptTaskKind(promptTaskRaw)) {
+        return jsonError(
+          400,
+          CHAT_ERRORS.PROMPT_TASK_UNKNOWN,
+          `unknown prompt task: ${String(promptTaskRaw)}`,
+        );
+      }
+      promptTask = promptTaskRaw;
+      if (body.tools !== undefined && body.tools !== "none") {
+        return jsonError(
+          400,
+          CHAT_ERRORS.PROMPT_TASK_REQUIRES_NO_TOOLS,
+          'prompt tasks require tools="none"',
+        );
+      }
+      if (cloudMode && body.tools !== "none") {
+        return jsonError(
+          400,
+          CHAT_ERRORS.PROMPT_TASK_REQUIRES_NO_TOOLS,
+          'cloud mode accepts prompt tasks with tools="none" only',
+        );
+      }
     }
 
-    if (typeof body.message !== "string") {
-      return jsonError(400, CHAT_ERRORS.MESSAGE_NOT_STRING, "message must be a string");
+    const rawSessionId = typeof body.sessionId === "string" ? body.sessionId : "";
+    let sessionId = rawSessionId;
+    if (promptTask === undefined || rawSessionId.length > 0) {
+      const sessionValidation = validateSessionId(rawSessionId);
+      if (!sessionValidation.ok) {
+        return jsonError(
+          400,
+          sessionValidation.code ?? "SESSION_ID_INVALID",
+          sessionValidation.message ?? "invalid sessionId",
+        );
+      }
     }
-    const message = body.message.trim();
-    if (message.length === 0) {
-      return jsonError(400, CHAT_ERRORS.MESSAGE_REQUIRED, "message must not be empty");
+    if (promptTask !== undefined && rawSessionId.length === 0) {
+      // 临时会话：每次生成一个一次性 ID，不读历史也不落盘
+      sessionId = `prompt-${crypto.randomUUID()}`;
     }
-    if (message.length > maxMessageChars) {
-      return jsonError(
-        400,
-        CHAT_ERRORS.MESSAGE_TOO_LONG,
-        `message exceeds ${maxMessageChars} characters`,
-      );
+
+    let message: string;
+    if (promptTask !== undefined) {
+      const extra = typeof body.message === "string" ? body.message.trim() : "";
+      if (extra.length > maxMessageChars) {
+        return jsonError(
+          400,
+          CHAT_ERRORS.MESSAGE_TOO_LONG,
+          `message exceeds ${maxMessageChars} characters`,
+        );
+      }
+      message = buildPromptTaskMessage(promptTask, extra);
+    } else {
+      if (typeof body.message !== "string") {
+        return jsonError(400, CHAT_ERRORS.MESSAGE_NOT_STRING, "message must be a string");
+      }
+      message = body.message.trim();
+      if (message.length === 0) {
+        return jsonError(400, CHAT_ERRORS.MESSAGE_REQUIRED, "message must not be empty");
+      }
+      if (message.length > maxMessageChars) {
+        return jsonError(
+          400,
+          CHAT_ERRORS.MESSAGE_TOO_LONG,
+          `message exceeds ${maxMessageChars} characters`,
+        );
+      }
     }
 
     let productId: string | undefined;
@@ -164,10 +221,11 @@ export function createChatHandler(options: ChatHandlerOptions): ChatHandler {
         "deviceId requires a product and a nonempty device identifier",
       );
     const request: TurnRequest = {
-      sessionId: rawSessionId,
+      sessionId,
       message,
       productId,
       deviceId: typeof deviceId === "string" ? deviceId : undefined,
+      ...(promptTask !== undefined ? { ephemeral: true, executionPolicy: { toolNames: [] } } : {}),
     };
 
     // 客户端断开 → 中止本回合（工具内部也能收到 signal）

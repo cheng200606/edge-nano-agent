@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { startGateway } from "../apps/agent-gateway/src/gateway";
+import { createConsoleFetch, ensureConsolePassword } from "./console-session";
 
 const PRODUCT = "demo-plug";
 const DEVICE = "demo-dev-1";
@@ -96,10 +97,14 @@ function check(label: string, ok: boolean, detail = ""): void {
   if (!ok) failures += 1;
 }
 
+// console-auth 默认强制：起网关前先把测试口令写进环境变量
+ensureConsolePassword();
+
 try {
   process.stdout.write(`db: ${dbPath}\n`);
   broker = await ensureBroker();
   gw = await startGateway({ home: dir, port: 3101, databasePath: dbPath, enableSimulator: true });
+  const apiFetch = createConsoleFetch(gw.server.url);
 
   // 1. MQTT 连上
   const connected = await waitFor(() => (gw?.mqtt.isReady() ? true : undefined), 10_000);
@@ -123,12 +128,9 @@ try {
   );
 
   // 3. 命令闭环
-  const commandUrl = `${gw.server.url}/api/products/${PRODUCT}/devices/${DEVICE}/commands`;
-  const toolUrl = new URL("/api/tools/use_command", gw.server.url);
-  const unscoped = await fetch(toolUrl);
-  toolUrl.searchParams.set("productId", PRODUCT);
-  toolUrl.searchParams.set("deviceId", DEVICE);
-  const scoped = await fetch(toolUrl);
+  const commandPath = `/api/products/${PRODUCT}/devices/${DEVICE}/commands`;
+  const unscoped = await apiFetch("/api/tools/use_command");
+  const scoped = await apiFetch(`/api/tools/use_command?productId=${PRODUCT}&deviceId=${DEVICE}`);
   const descriptor = await scoped.json();
   check(
     "Command descriptor is scoped, effectful and schema-backed",
@@ -138,7 +140,7 @@ try {
       descriptor.schema?.properties?.id?.enum?.includes("set_mode") === true,
   );
   async function invokeCommand(args: Record<string, unknown>) {
-    return fetch(commandUrl, {
+    return apiFetch(commandPath, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(args),
@@ -163,13 +165,13 @@ try {
       ),
   );
   const ledgerResponse = receipt.requestId
-    ? await fetch(`${commandUrl}/${encodeURIComponent(receipt.requestId)}`)
+    ? await apiFetch(`${commandPath}/${encodeURIComponent(receipt.requestId)}`)
     : undefined;
   check(
     "REST command ledger returns the same receipt",
     !!ledgerResponse?.ok && (await ledgerResponse.json()).status === "completed",
   );
-  const chat = await fetch(new URL("/api/chat", gw.server.url), {
+  const chat = await apiFetch("/api/chat", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({

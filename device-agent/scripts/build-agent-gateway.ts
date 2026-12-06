@@ -23,6 +23,17 @@ if (!existsSync(entry)) {
   process.exit(1);
 }
 
+// 先把 web/ 内联成 assets.generated.ts，保证编译产物自带控制台
+const embed = Bun.spawnSync(["bun", "scripts/embed-web.ts"], {
+  cwd: root,
+  stdout: "inherit",
+  stderr: "inherit",
+});
+if (embed.exitCode !== 0) {
+  process.stderr.write(`[build] web embed failed with exit ${embed.exitCode}\n`);
+  process.exit(embed.exitCode ?? 1);
+}
+
 rmSync(distDir, { recursive: true, force: true });
 mkdirSync(distDir, { recursive: true });
 

@@ -1,16 +1,19 @@
 /**
- * 最小 HTTP 服务：/livez、/readyz、/health、/api/version、/api/chat。
+ * 最小 HTTP 服务：健康探针 + 控制台静态托管 + console-auth + 业务路由。
  *
- * 对应真实源码：apps/agent-gateway/src/channels/http/channel.ts（M0 只取健康检查骨架，
- * M4 挂上 POST /api/chat 的 SSE 处理器）
+ * 对应真实源码：apps/agent-gateway/src/channels/http/channel.ts（健康检查与 SSE）
+ * 与 `console-auth`（HMAC cookie 会话）。
  *
- * ⚠️ 评分红线（AGENTS.md）：
+ * ⚠️ 评分红线（AGENTS.md / 指南 07 章）：
  *   1. 端口 3000 默认只监听 127.0.0.1。写死 0.0.0.0 会被判安全事故。
- *   2. /livez 不查库（进程活着就 200）；/readyz 才检查依赖，语义必须分离。
+ *   2. `/livez` 不查库（进程活着就 200）；`/readyz` 才检查依赖，语义必须分离。
  *   3. 所有错误响应必须带 code，不能只给 message。
+ *   4. 未鉴权访问 `/api/products` 必须 401；静态资源在鉴权之前返回（登录页要能加载）。
  */
 import type { DeviceAgentConfig } from "@device-agent/shared/device-agent-config";
 
+import { CONSOLE_ASSETS, CONSOLE_INDEX_HTML } from "../web/assets.generated";
+import { ConsoleAuth, isConsolePublicPath } from "./console-auth";
 import type { HealthRegistry } from "./health";
 import { type HttpSecurity, resolveHttpSecurity } from "./http-security";
 
@@ -42,10 +45,28 @@ export interface HttpServerOptions {
   resources?: (req: Request) => Promise<Response | undefined>;
   apiToken?: string;
   security?: HttpSecurity;
+  /** 测试注入：默认按 `home` 自动建 ConsoleAuth（默认强制登录） */
+  consoleAuth?: ConsoleAuth;
+  /** 测试注入：覆盖内联的控制台资源 */
+  consoleAssets?: { indexHtml: string; assets: Record<string, { type: string; body: string }> };
 }
+
+const NO_STORE = "no-store, must-revalidate";
+const IMMUTABLE = "public, max-age=31536000, immutable";
 
 function errorBody(code: string, message: string, extra?: Record<string, unknown>): Response {
   return Response.json({ code, message, ...extra }, { status: httpStatusFor(code) });
+}
+
+function jsonError(status: number, code: string, message: string): Response {
+  return Response.json({ code, message }, { status });
+}
+
+function methodNotAllowed(allow: string): Response {
+  return Response.json(
+    { code: "METHOD_NOT_ALLOWED", message: "Unsupported method." },
+    { status: 405, headers: { allow } },
+  );
 }
 
 function httpStatusFor(code: string): number {
@@ -63,6 +84,13 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
   const startedAt = Date.now();
   const version = opts.version ?? "0.5.1";
   const { hostname, token, tls } = opts.security ?? resolveHttpSecurity(opts);
+  const auth = opts.consoleAuth ?? new ConsoleAuth({ home: opts.home });
+  const consoleAssets = opts.consoleAssets ?? {
+    indexHtml: CONSOLE_INDEX_HTML,
+    assets: CONSOLE_ASSETS,
+  };
+  const secure = Boolean(tls);
+
   let draining = false;
   let inflight = 0;
   const idleWaiters = new Set<() => void>();
@@ -71,58 +99,103 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
     for (const resolve of idleWaiters) resolve();
     idleWaiters.clear();
   };
-  const route = async (req: Request): Promise<Response> => {
-    const url = new URL(req.url);
 
-    if (
-      url.pathname.startsWith("/api/") &&
-      (token || req.headers.has("authorization")) &&
-      (!token || req.headers.get("authorization") !== "Bearer " + token)
-    )
-      return Response.json(
-        { code: "UNAUTHORIZED", message: "Valid API credentials required." },
-        { status: 401 },
-      );
-    if (
-      ["/livez", "/readyz", "/health", "/api/version"].includes(url.pathname) &&
-      req.method !== "GET"
-    )
-      return Response.json(
-        { code: "METHOD_NOT_ALLOWED" },
-        { status: 405, headers: { allow: "GET" } },
-      );
-    // liveness：只证明进程还在，不碰任何外部依赖
-    if (url.pathname === "/livez") {
-      return Response.json({ status: "ok", uptimeMs: Date.now() - startedAt, version });
-    }
+  const serveAsset = (pathname: string): Response => {
+    const name = pathname.slice("/assets/".length);
+    const asset = Object.hasOwn(consoleAssets.assets, name)
+      ? consoleAssets.assets[name]
+      : undefined;
+    if (!asset) return jsonError(404, "ASSET_NOT_FOUND", `no such asset: ${name}`);
+    return new Response(asset.body, {
+      headers: { "content-type": asset.type, "cache-control": IMMUTABLE },
+    });
+  };
 
-    // readiness：依赖未就绪或正在关闭都返回 503
-    if (url.pathname === "/readyz") {
-      if (draining)
-        return Response.json(
-          {
-            ready: false,
-            draining: true,
-            checks: { gateway: { ready: false, status: "draining" } },
-          },
-          { status: 503 },
-        );
-      const r = opts.health.readiness();
-      return Response.json({ ready: r.ready, checks: r.checks }, { status: r.ready ? 200 : 503 });
-    }
+  const serveIndex = (): Response =>
+    new Response(consoleAssets.indexHtml, {
+      headers: { "content-type": "text/html; charset=utf-8", "cache-control": NO_STORE },
+    });
 
-    // 兼容指南 README §8 的验收命令
-    if (url.pathname === "/health") {
-      const snap = opts.health.snapshot();
+  const handleAuth = async (req: Request, pathname: string): Promise<Response> => {
+    if (pathname === "/api/auth/state") {
+      if (req.method !== "GET") return methodNotAllowed("GET");
+      const session = auth.authenticate(req, token);
       return Response.json({
-        status: snap.status,
-        checks: snap.checks,
-        uptimeMs: Date.now() - startedAt,
-        version,
+        authenticated: session !== undefined,
+        ...(session ? { user: session.user } : {}),
       });
     }
 
-    if (url.pathname === "/api/version") {
+    if (pathname === "/api/auth/login") {
+      if (req.method !== "POST") return methodNotAllowed("POST");
+      let body: unknown;
+      try {
+        body = await req.json();
+      } catch {
+        return jsonError(400, "LOGIN_BODY_INVALID", "request body must be valid JSON");
+      }
+      if (typeof body !== "object" || body === null || Array.isArray(body)) {
+        return jsonError(400, "LOGIN_BODY_INVALID", "request body must be a JSON object");
+      }
+      const record = body as Record<string, unknown>;
+      const username = typeof record.username === "string" ? record.username : "";
+      const password = typeof record.password === "string" ? record.password : "";
+      if (username.length === 0 || password.length === 0) {
+        return jsonError(400, "LOGIN_FIELDS_REQUIRED", "username and password are required");
+      }
+      if (!auth.verifyCredentials(username, password)) {
+        return jsonError(401, "INVALID_CREDENTIALS", "wrong username or password");
+      }
+      const issued = auth.issue(username);
+      return Response.json(
+        { authenticated: true, user: username, expiresAt: issued.expiresAt },
+        { headers: { "set-cookie": auth.cookieHeader(issued.value, secure) } },
+      );
+    }
+
+    if (pathname === "/api/auth/logout") {
+      if (req.method !== "POST") return methodNotAllowed("POST");
+      return Response.json(
+        { ok: true },
+        { headers: { "set-cookie": auth.clearCookieHeader(secure) } },
+      );
+    }
+
+    if (pathname === "/api/auth/login-url") {
+      if (req.method !== "GET") return methodNotAllowed("GET");
+      // 课程实现只做账号口令；跳转式 SSO 留空但字段形状保持可扩展
+      return Response.json({ mode: "password", url: null });
+    }
+
+    return jsonError(404, "NOT_FOUND", `no route for ${req.method} ${pathname}`);
+  };
+
+  const route = async (req: Request): Promise<Response> => {
+    const url = new URL(req.url);
+    const path = url.pathname;
+
+    // ---- 运维探针与版本：GET only，不参与 console-auth ----
+    if (["/livez", "/readyz", "/health", "/api/version"].includes(path)) {
+      if (req.method !== "GET") return methodNotAllowed("GET");
+      // liveness：只证明进程还在，不碰任何外部依赖
+      if (path === "/livez") {
+        return Response.json({ status: "ok", uptimeMs: Date.now() - startedAt, version });
+      }
+      // readiness：依赖未就绪或正在关闭都返回 503
+      if (path === "/readyz") {
+        const r = opts.health.readiness();
+        return Response.json({ ready: r.ready, checks: r.checks }, { status: r.ready ? 200 : 503 });
+      }
+      // 兼容指南 README §8 的验收命令
+      if (path === "/health") {
+        const snap = opts.health.snapshot();
+        return Response.json({
+          status: snap.status,
+          checks: snap.checks,
+          uptimeMs: Date.now() - startedAt,
+          version,
+        });
+      }
       return Response.json({
         name: "device-agent",
         version,
@@ -132,8 +205,26 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
       });
     }
 
+    // ---- 静态资源：登录页必须能在鉴权之前加载 ----
+    if (req.method === "GET" && path.startsWith("/assets/")) return serveAsset(path);
+    if (req.method === "GET" && path === "/favicon.ico") return new Response(null, { status: 204 });
+
+    // ---- 控制台会话端点 ----
+    if (path.startsWith("/api/auth/")) return handleAuth(req, path);
+
+    // ---- 业务 API 统一鉴权：cookie 或配置好的 Bearer token ----
+    if (path.startsWith("/api/") && !isConsolePublicPath(path)) {
+      const session = auth.authenticate(req, token);
+      if (!session) {
+        return jsonError(401, "UNAUTHORIZED", "Console session required.");
+      }
+    }
+
+    // ---- SPA 回退：非 /api 的 GET 一律回 index.html（登录页 / workspace 深链）----
+    if (req.method === "GET" && path !== "/api" && !path.startsWith("/api/")) return serveIndex();
+
     // Agent 单轮：SSE。路由存在性判断放这里，方法/入参校验由 handler 自己给 code
-    if (url.pathname === "/api/chat" && opts.chat) {
+    if (path === "/api/chat" && opts.chat) {
       return opts.chat(req);
     }
 

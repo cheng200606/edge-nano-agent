@@ -12,9 +12,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { startGateway } from "../apps/agent-gateway/src/gateway";
+import { createConsoleFetch, ensureConsolePassword } from "./console-session";
 
 const PORT = 3102;
 const SESSION = `verify-${Date.now().toString(36)}`;
+const BASE = `http://127.0.0.1:${PORT}`;
+
+// console-auth 默认强制：起网关前先把测试口令写进环境变量
+ensureConsolePassword();
 
 function parseFrame(chunk: string): { kind: string; data: string } | null {
   let kind = "";
@@ -41,8 +46,9 @@ try {
     databasePath: join(dir, "m4.sqlite"),
     disableMqtt: true,
   });
+  const apiFetch = createConsoleFetch(BASE);
 
-  const res = await fetch(`http://127.0.0.1:${PORT}/api/chat`, {
+  const res = await apiFetch("/api/chat", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ sessionId: SESSION, message: "列出当前产品的设备" }),
@@ -95,7 +101,7 @@ try {
   }
 
   // 错误分支
-  const bad = await fetch(`http://127.0.0.1:${PORT}/api/chat`, {
+  const bad = await apiFetch("/api/chat", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ sessionId: "../etc/passwd", message: "x" }),
@@ -108,12 +114,12 @@ try {
     badBody.code ?? "",
   );
 
-  const getRes = await fetch(`http://127.0.0.1:${PORT}/api/chat`);
+  const getRes = await apiFetch("/api/chat");
   check("GET /api/chat 返回 405", getRes.status === 405, `status=${getRes.status}`);
 
-  const livez = await fetch(`http://127.0.0.1:${PORT}/livez`);
+  const livez = await fetch(`${BASE}/livez`);
   check("/livez 未被破坏", livez.status === 200);
-  const streaming = await fetch(new URL("/api/chat", gw.server.url), {
+  const streaming = await apiFetch("/api/chat", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ sessionId: SESSION, message: "List devices" }),

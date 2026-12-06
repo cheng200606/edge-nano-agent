@@ -16,6 +16,7 @@ import { byMethod as routeByMethod, prefixHttpRoutes as routeTable } from "../ht
 import type { ApiDeps } from "./api-context";
 import { createDeviceRoutes } from "./devices-api";
 import { createOpsRoutes } from "./ops-api";
+import { createPlatformRoutes } from "./platform-api";
 import { createProductRoutes } from "./products-api";
 import { errorResponse } from "./responses";
 import type { HttpMethod, Route, RouteDescription } from "./route-table";
@@ -82,6 +83,7 @@ export function createApiRouter(deps: ApiDeps, options: ApiRouterOptions = {}): 
     ...createProductRoutes(deps),
     ...createDeviceRoutes(deps),
     ...createOpsRoutes(deps),
+    ...createPlatformRoutes(deps),
     ...createWorkflowRoutes(deps, options.workflowRuntime),
     ...createTimerRoutes({ manager: options.timers, logger: deps.logger }),
   ].map((route) => ({ ...route, pattern: API_PREFIX + route.pattern }));

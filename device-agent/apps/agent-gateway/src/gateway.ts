@@ -38,6 +38,7 @@ import { createChatHandler } from "./http-api/chat";
 import { createResourceHandler } from "./http-api/resources";
 import { createApiRouter } from "./http-api/routes";
 import { createWorkflowRuntime } from "./http-api/workflows-api";
+import { ConsoleAuth } from "./standalone/console-auth";
 import { createHealthRegistry, type HealthRegistry } from "./standalone/health";
 import { resolveHttpSecurity } from "./standalone/http-security";
 import { createHttpServer, type HttpServerHandle } from "./standalone/http-server";
@@ -69,6 +70,8 @@ export interface GatewayOptions {
   databasePath?: string;
   /** 测试用：强制关闭 MQTT */
   disableMqtt?: boolean;
+  /** 测试用：注入控制台会话（默认按 home 自动初始化） */
+  consoleAuth?: ConsoleAuth;
   /** 是否启动本地设备模拟器（默认读环境变量 DEVICE_SIMULATOR） */
   enableSimulator?: boolean;
 }
@@ -233,6 +236,14 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
 
   // ---------------- HTTP ----------------
   const port = opts.port ?? Number(process.env.PORT ?? 3000);
+  const consoleAuth = opts.consoleAuth ?? new ConsoleAuth({ home });
+  const consoleInfo = consoleAuth.describe();
+  log.info("console auth ready", {
+    username: consoleInfo.username,
+    secretSource: consoleInfo.secretSource,
+    passwordSource: consoleInfo.passwordSource,
+    passwordFile: consoleInfo.passwordSource === "file" ? consoleInfo.passwordPath : undefined,
+  });
   let server: HttpServerHandle;
   try {
     server = createHttpServer({
@@ -241,6 +252,7 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
       health,
       home,
       config: loaded.config,
+      consoleAuth,
       resources: async (req) => {
         // 顺序很重要：**既有 resources 处理器优先**。
         // 两条实现线在 /api/products/.../commands 这类路径上重叠，
@@ -250,7 +262,11 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
         if (inherited) return inherited;
         return api.handle(req);
       },
-      chat: createChatHandler({ turn, logger: createLogger("Chat") }),
+      chat: createChatHandler({
+        turn,
+        logger: createLogger("Chat"),
+        cloudMode: loaded.config.cloud.worker !== "standalone",
+      }),
     });
   } catch (error) {
     turn.dispose();

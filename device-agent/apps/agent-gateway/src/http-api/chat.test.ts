@@ -8,7 +8,7 @@
  * 这里断言的就是那条 curl 在协议层会看到的东西，外加 4 条错误分支必须有英文 code。
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -18,6 +18,7 @@ import { DeviceService } from "@device-agent/persistence/device-service";
 import { loadDefaultDeviceAgentConfig } from "@device-agent/shared/device-agent-config";
 import type { AgentReplyEvent } from "@device-agent/shared/session-contract";
 import { SESSION_ID_ERRORS } from "@device-agent/shared/session-contract";
+import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 
 import { createMockStreamFn } from "../agent/model-mock";
 import { TurnService } from "../agent/turn";
@@ -227,5 +228,75 @@ describe("SSE 帧格式", () => {
     };
     expect(payload.kind).toBe("delta");
     expect(payload.text).toBe("你");
+  });
+});
+
+describe("FR-27 提示词任务", () => {
+  test("tools=none：200、临时会话不落盘", async () => {
+    const res = await handler(
+      post({ promptTask: "device.modeling", tools: "none", message: "一个带制冷的空调" }),
+    );
+    expect(res.status).toBe(200);
+    const frames = parseFrames(await res.text());
+    expect(frames.at(-1)?.event).toBe("done");
+    const sessions = join(dir, "pi-sessions");
+    const files = existsSync(sessions) ? readdirSync(sessions) : [];
+    expect(files.some((name) => name.startsWith("prompt-"))).toBe(false);
+  });
+
+  test("tools=none 在模型上下文里是空工具集", async () => {
+    let capturedTools: readonly unknown[] | undefined;
+    const base = createMockStreamFn({ chunkDelayMs: 0 });
+    const probe = new TurnService({
+      config: loadDefaultDeviceAgentConfig(),
+      home: dir,
+      service,
+      logger: createLogger("TestChatProbe"),
+      streamFn: (model, context, options) => {
+        capturedTools = getCurrentTools(context.messages);
+        return base(model, context, options);
+      },
+    });
+    try {
+      await probe.runTurn({
+        sessionId: "prompt-probe",
+        message: "x",
+        ephemeral: true,
+        executionPolicy: { toolNames: [] },
+      });
+      expect(capturedTools?.length).toBe(0);
+      expect(existsSync(join(dir, "pi-sessions", "prompt-probe.jsonl"))).toBe(false);
+    } finally {
+      probe.dispose();
+    }
+  });
+
+  test("未知 kind → 400 PROMPT_TASK_UNKNOWN", async () => {
+    const res = await handler(post({ promptTask: "device.unknown", tools: "none" }));
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { code?: string }).code).toBe(CHAT_ERRORS.PROMPT_TASK_UNKNOWN);
+  });
+
+  test("tools 不是 none → 400 PROMPT_TASK_REQUIRES_NO_TOOLS", async () => {
+    const res = await handler(post({ promptTask: "device.modeling", tools: "all" }));
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { code?: string }).code).toBe(
+      CHAT_ERRORS.PROMPT_TASK_REQUIRES_NO_TOOLS,
+    );
+  });
+
+  test("云端模式必须显式 tools=none", async () => {
+    const cloud = createChatHandler({
+      turn,
+      logger: createLogger("TestChatCloud"),
+      cloudMode: true,
+    });
+    const missing = await cloud(post({ promptTask: "device.modeling" }));
+    expect(missing.status).toBe(400);
+    expect(((await missing.json()) as { code?: string }).code).toBe(
+      CHAT_ERRORS.PROMPT_TASK_REQUIRES_NO_TOOLS,
+    );
+    const ok = await cloud(post({ promptTask: "device.modeling", tools: "none" }));
+    expect(ok.status).toBe(200);
   });
 });

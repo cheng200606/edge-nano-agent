@@ -16,8 +16,11 @@ bun install
 bun run demo     # 一条命令：自启真实 mosquitto + 网关 + 本地设备模拟器
 ```
 
-`demo` 会打印可直接复制的 curl 命令（健康检查 / 版本 / Agent SSE 对话 / 设备事件），
+`demo` 会打印可直接复制的 curl 命令（登录 / 健康检查 / 版本 / Agent SSE 对话 / 设备事件），
 按 `Ctrl+C` 按序关闭（模拟器 → MQTT → HTTP → DB → broker）。
+
+启动后打开 **http://127.0.0.1:3000/login**（账号 `admin` / 口令见 demo 横幅）。控制台默认强制登录：
+未带 `da_console_session` 的 `/api/*` 一律 401，`/livez` `/readyz` `/health` `/api/version` `/api/auth/*` `/assets/*` `/login` 免鉴权。
 
 不想起 MQTT 也能验 Agent 链路：
 
@@ -40,7 +43,7 @@ bun run verify:m4     # 16 项断言，不依赖 broker
 | M6 通道与 API | LU-07 | ✅ | 产品/设备/事件/命令 + 工作流/定时 REST；405+`Allow`；配置脱敏；优雅关闭 |
 | M7 工作流 | LU-09 | ✅ | 5 触发器 / 8 操作符 / 7 动作 / 6 节点；六条图校验；去重 + 防自激 |
 | M8 定时 + 技能 | LU-10 | ✅ | 自写 5 字段 cron（时区/DST）+ 调度器 + 策略快照；`SKILL.md` 校验 + `use_skill` |
-| M9 控制台 + 发布 | LU-12 / LU-13 | 🔶 | LU-13 打包可执行与迁移已验；**LU-12 Web 控制台未做**（未创建 `web/`） |
+| M9 控制台 + 发布 | LU-12 / LU-13 | ✅ | LU-12：九路由控制台 + `console-auth`（HMAC cookie / 12h / 默认强制）+ FR-27 五类提示词任务 + 静态托管；LU-13：单文件编译与迁移已验，计量/正式分发未做 |
 
 > **开发线说明**：本仓库在 2026-12-03 出现了第二条开发线（`e35b8ec`，scoped device tools + TLS + SDK 打包 + 答辩文档）。
 > 当前 `main` 是「以该线为基线、补齐 M5–M8」的结果（`94b2210`）。我方完整版本存于分支 `feat/m5-m8`（`25c93cc`）。
@@ -54,17 +57,17 @@ bun run verify:m4     # 16 项断言，不依赖 broker
 | 命令 | 验证什么 | 当前结果 |
 | --- | --- | --- |
 | `bun run typecheck` | tsc 类型检查 | 0 error |
-| `bun run lint` | Biome（格式化 + lint + import 排序） | ✅ **exit 0**（1 warning / 10 infos，均非阻断） |
-| `bun test` | 单元测试 + 集成测试 | **433 pass / 0 fail**（30 文件） |
+| `bun run lint` | Biome（格式化 + lint + import 排序） | ✅ **exit 0**（166 文件，1 warning / 9 infos，均非阻断） |
+| `bun test` | 单元测试 + 集成测试 | **446 pass / 0 fail**（31 文件） |
 | `bun run db:check` | 起临时库跑完迁移，核对表数与 PRAGMA | 24 表 / WAL / FK on |
-| `bun run e2e:m3` | 真实 broker 上的设备闭环 | 全 PASS |
-| `bun run verify:m4` | SSE 端到端（不依赖 broker） | 全 PASS |
-| `bun run verify:merge` | 合并探活：既有路由与新增路由共存 | 18 项全 PASS |
-| `bun run verify:transport` | HTTP/TLS、防误降级、请求 ID 与超时强制关闭 | 可用 |
-| `bun run demo` | 答辩现场演示 | 可用 |
+| `bun run e2e:m3` | 真实 broker 上的设备闭环 | 16 项全 PASS |
+| `bun run verify:m4` | SSE 端到端（不依赖 broker） | 16 项全 PASS |
+| `bun run verify:merge` | 合并探活：既有路由与新增路由共存 | 18 项全 PASS（含未鉴权 401） |
+| `bun run verify:transport` | HTTP/TLS、cookie/Bearer 鉴权、请求 ID 与超时强制关闭 | 全 PASS（Git Bash 下跑） |
+| `bun run demo` | 答辩现场演示（含控制台登录） | 可用 |
 | `bun run build` | 编译单文件可执行 + 发行拷 drizzle | `dist/device-agent.exe` 111 MB，实测可启动 |
 
-> 2026-12-05 复跑：`bun run lint` **exit 0**（160 文件，1 warning / 10 infos）；`bun test` **433 pass / 0 fail**（30 文件）；`verify:m4` 16 项、`verify:merge` 18 项全 PASS。`beca801` 已把 `biome.json` 的 `$schema` 对齐到 CLI 2.4.5。
+> 2026-12-06 复跑：`bun run lint` **exit 0**（166 文件，1 warning / 9 infos）；`bun test` **446 pass / 0 fail**（31 文件）；`verify:m4` 16 项、`verify:merge` 18 项全 PASS；控制台 401→登录→200 已验。`beca801` 已把 `biome.json` 的 `$schema` 对齐到 CLI 2.4.5。
 
 ---
 
@@ -74,7 +77,8 @@ bun run verify:m4     # 16 项断言，不依赖 broker
 edge-nano-agent/
 ├─ AGENTS.md                    项目规约、进度、环境事实、踩过的坑（改代码前先读）
 ├─ device-agent/                ★ 本次实现（独立 Bun workspace）
-│  ├─ apps/agent-gateway/       唯一可执行应用（agent / tools / automation / http-api）
+│  ├─ apps/agent-gateway/       唯一可执行应用（agent / tools / automation / http-api / standalone）
+│  ├─ web/                      控制台源码（零依赖 SPA；embed 成 src/web/assets.generated.ts）
 │  ├─ packages/                 shared / persistence / iot-platform / prompts / skitter
 │  ├─ config/                   mosquitto.conf + config.schema.json
 │  ├─ drizzle/                  drizzle-kit 生成的迁移

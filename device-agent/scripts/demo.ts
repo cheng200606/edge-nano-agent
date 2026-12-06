@@ -58,28 +58,38 @@ async function stopBroker(): Promise<void> {
 
 function banner(ownedBroker: boolean): void {
   const base = `http://127.0.0.1:${PORT}`;
+  const password = process.env.DEVICE_AGENT_CONSOLE_PASSWORD ?? "demo-console";
   const lines = [
     "",
     "════════════════════════════════════════════════════════════",
     "  Device Agent 演示环境已就绪",
     "════════════════════════════════════════════════════════════",
     `  网关        ${base}   (仅监听 127.0.0.1)`,
+    `  控制台      ${base}/login   账号 admin / 口令 ${password}`,
     `  MQTT broker mqtt://127.0.0.1:${BROKER_PORT}${ownedBroker ? "  (本次启动)" : "  (复用已有)"}`,
     `  模拟设备    ${PRODUCT} / ${DEVICE}`,
     "",
-    "  ── 健康检查 ──",
+    "  ── 健康检查（免登录）──",
     `  curl -s ${base}/readyz`,
     "",
-    "  ── 版本与配置摘要 ──",
-    `  curl -s ${base}/api/version`,
+    "  ── 登录（拿 12h 会话 cookie）──",
+    `  curl -c cookies.txt -X POST ${base}/api/auth/login \\`,
+    "    -H 'content-type: application/json' \\",
+    `    -d '{"username":"admin","password":"${password}"}'`,
+    "",
+    "  ── 未登录访问业务 API：401 ──",
+    `  curl -s -o /dev/null -w '%{http_code}\\n' ${base}/api/products`,
+    "",
+    "  ── 带 cookie 访问版本与配置摘要 ──",
+    `  curl -b cookies.txt -s ${base}/api/version`,
     "",
     "  ── Agent 单轮对话（SSE 流式）──",
-    `  curl -N -X POST ${base}/api/chat \\`,
+    `  curl -b cookies.txt -N -X POST ${base}/api/chat \\`,
     "    -H 'content-type: application/json' \\",
     '    -d \'{"sessionId":"s1","message":"列出当前产品的设备"}\'',
     "",
     "  ── 设备闭环：看最近事件 ──",
-    `  curl -s "${base}/api/products/${PRODUCT}/devices/${DEVICE}/events?limit=5"`,
+    `  curl -b cookies.txt -s "${base}/api/products/${PRODUCT}/devices/${DEVICE}/events?limit=5"`,
     "",
     "  Ctrl+C 结束演示（会按序关闭模拟器 → MQTT → HTTP → DB）",
     "════════════════════════════════════════════════════════════",
@@ -92,6 +102,8 @@ async function main(): Promise<void> {
   const ownedBroker = await ensureBroker();
   process.stdout.write(`[demo] broker ${ownedBroker ? "started" : "reused"} on ${BROKER_PORT}\n`);
 
+  // 控制台默认强制登录：演示环境给一个固定口令，并在横幅里打印出来
+  process.env.DEVICE_AGENT_CONSOLE_PASSWORD ??= "demo-console";
   const gw = await startGateway({ port: PORT, enableSimulator: true });
   banner(ownedBroker);
 

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Device Agent 控制台</title>
+    <link rel="stylesheet" href="__APP_CSS__" />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <aside class="sidebar" id="sidebar">
+        <div class="brand">
+          <span class="brand-mark">DA</span>
+          <div class="brand-text">
+            <strong>Device Agent</strong>
+            <span>v0.5.1 控制台</span>
+          </div>
+        </div>
+        <nav class="nav" id="nav">
+          <a href="/workspace/monitoring" data-nav="monitoring"><span class="nav-ico">◉</span>实时监控</a>
+          <a href="/workspace/devices" data-nav="devices"><span class="nav-ico">▤</span>产品与设备</a>
+          <a href="/workspace/create" data-nav="create"><span class="nav-ico">＋</span>创建产品</a>
+          <a href="/workspace/tools" data-nav="tools"><span class="nav-ico">⚙</span>工具与技能</a>
+          <a href="/workspace/workflows" data-nav="workflows"><span class="nav-ico">⇄</span>工作流</a>
+          <a href="/workspace/schedules" data-nav="schedules"><span class="nav-ico">◷</span>定时任务</a>
+          <a href="/workspace/logs" data-nav="logs"><span class="nav-ico">☰</span>运行日志</a>
+          <a href="/workspace/settings" data-nav="settings"><span class="nav-ico">⚒</span>设置</a>
+          <a href="/workspace/a2a" data-nav="a2a"><span class="nav-ico">◇</span>A2A</a>
+          <a href="/workspace/about" data-nav="about"><span class="nav-ico">ⓘ</span>关于</a>
+        </nav>
+        <div class="sidebar-foot">
+          <span id="gateway-state" class="pill">连接中…</span>
+          <button type="button" id="logout" class="ghost">退出登录</button>
+        </div>
+      </aside>
+      <div class="main">
+        <header class="topbar">
+          <div class="topbar-left">
+            <h1 id="page-title">实时监控</h1>
+            <p id="page-sub">设备状态、事件与对话</p>
+          </div>
+          <div class="topbar-right">
+            <label class="select-wrap">
+              <span>产品</span>
+              <select id="product-select"></select>
+            </label>
+            <button type="button" id="theme-toggle" class="ghost" title="切换主题">◐</button>
+          </div>
+        </header>
+        <main id="view" class="view"></main>
+        <footer class="statusbar">
+          <span id="status-msg">就绪</span>
+          <span id="status-devices">设备：—</span>
+          <span id="status-clock">--:--:--</span>
+        </footer>
+      </div>
+    </div>
+    <script src="__APP_JS__"></script>
+  </body>
+</html>

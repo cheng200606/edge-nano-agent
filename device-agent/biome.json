@@ -4,7 +4,14 @@
     "enabled": false
   },
   "files": {
-    "includes": ["**/*.ts", "**/*.json", "!**/node_modules", "!**/dist", "!**/.device_agent"]
+    "includes": [
+      "**/*.ts",
+      "**/*.json",
+      "!**/node_modules",
+      "!**/dist",
+      "!**/.device_agent",
+      "!**/web/assets.generated.ts"
+    ]
   },
   "formatter": {
     "enabled": true,

@@ -8,9 +8,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { startGateway } from "../apps/agent-gateway/src/gateway";
+import { createConsoleFetch, ensureConsolePassword } from "./console-session";
 
 const PORT = 3312;
 const dir = mkdtempSync(join(tmpdir(), "da-merge-"));
+ensureConsolePassword();
 let failures = 0;
 function check(label: string, ok: boolean, detail = ""): void {
   process.stdout.write(`${ok ? "PASS" : "FAIL"}  ${label}${detail ? `  (${detail})` : ""}\n`);
@@ -25,6 +27,11 @@ try {
     disableMqtt: true,
   });
   const base = `http://127.0.0.1:${PORT}`;
+  const apiFetch = createConsoleFetch(base);
+
+  // console-auth：未带会话时业务 API 必须 401（指南 07 章验收项）
+  const denied = await fetch(`${base}/api/products`);
+  check("未鉴权 /api/products → 401", denied.status === 401, `status=${denied.status}`);
 
   const rows: Array<[string, string, number]> = [
     ["既有", "/livez", 200],
@@ -38,7 +45,7 @@ try {
     ["本线", "/api/config", 200],
   ];
   for (const [track, path, expect] of rows) {
-    const res = await fetch(base + path);
+    const res = await apiFetch(path);
     const body = await res.text();
     check(
       `${track} ${path}`,
@@ -48,11 +55,11 @@ try {
   }
 
   // 既有 /api/chat 的 405（只允许 POST）
-  const chat = await fetch(`${base}/api/chat`);
+  const chat = await apiFetch("/api/chat");
   check("既有 GET /api/chat → 405", chat.status === 405, `allow=${chat.headers.get("allow")}`);
 
   // 本线 405 + Allow（走既有 byMethod）
-  const m = await fetch(`${base}/api/products`, { method: "PUT" });
+  const m = await apiFetch("/api/products", { method: "PUT" });
   check(
     "本线 PUT /api/products → 405 + Allow",
     m.status === 405,
@@ -60,15 +67,15 @@ try {
   );
 
   // 本线 404 仍由既有 404 兜底
-  const nf = await fetch(`${base}/api/nope`);
+  const nf = await apiFetch("/api/nope");
   check("未知 /api 路径 → 404", nf.status === 404, `status=${nf.status}`);
 
   // 脱敏：config 里不能出现明文密钥
-  const cfg = await (await fetch(`${base}/api/config`)).text();
+  const cfg = await (await apiFetch("/api/config")).text();
   check("/api/config 不泄漏密钥", !cfg.includes("mqtt-super-secret") && !cfg.includes("sk-"), "");
 
   // 工具目录应包含各组的工具
-  const catalog = (await (await fetch(`${base}/api/tool-catalog`)).json()) as {
+  const catalog = (await (await apiFetch("/api/tool-catalog")).json()) as {
     tools?: Array<{ name: string }>;
   };
   const names = new Set((catalog.tools ?? []).map((t) => t.name));
