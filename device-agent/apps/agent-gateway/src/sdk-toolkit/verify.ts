@@ -9,6 +9,25 @@ function run(cmd: string[], cwd: string, env: Record<string, string | undefined>
   return child.stdout.toString();
 }
 
+/**
+ * 工具链是否**真的可用**。
+ *
+ * 不能只用 Bun.which：Windows 上 `python` 常指向 Microsoft Store 的占位桩，
+ * 路径查得到但一跑就退出非零（还会弹商店）。所以必须真执行一次探针命令。
+ */
+function toolchainUsable(command: string, probe: string[]): boolean {
+  try {
+    const child = Bun.spawnSync([command, ...probe], {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 5000,
+    });
+    return child.exitCode === 0;
+  } catch {
+    return false;
+  }
+}
+
 export async function verifySdkAgainstPackage(base: string, token: string, root: string) {
   const headers = { authorization: `Bearer ${token}` };
   const productId = "sdk-test-product";
@@ -27,7 +46,24 @@ export async function verifySdkAgainstPackage(base: string, token: string, root:
     ["c", "main.c", []],
   ] as const;
   const env = { ...process.env, DEVICE_AGENT_URL: `${base}/`, DEVICE_AGENT_API_TOKEN: token };
+  const ccBin = process.env.DEVICE_AGENT_SDK_CC ?? "cc";
+  const pythonBin = process.env.DEVICE_AGENT_SDK_PYTHON ?? "python";
+  const skipped: string[] = [];
+
   for (const [lang, file, command] of cases) {
+    // 缺工具链的语言**跳过**而不是失败：python 与 C 客户端是分发环节的附加校验，
+    // 不阻塞主干验收（nodejs / bun 两个客户端已覆盖协议契约）。
+    // 用真探针判定，避免被 Windows 的 Store 占位桩骗过（路径查得到但跑不了）。
+    if (lang === "python" && !toolchainUsable(pythonBin, ["-c", "print(1)"])) {
+      skipped.push("python");
+      process.stdout.write(`SKIP packaged SDK python: ${pythonBin} is not a usable interpreter\n`);
+      continue;
+    }
+    if (lang === "c" && !toolchainUsable(ccBin, ["--version"])) {
+      skipped.push("c");
+      process.stdout.write(`SKIP packaged SDK c: ${ccBin} is not available\n`);
+      continue;
+    }
     const url = new URL(`/api/sdk-bundles/toolkit?lang=${lang}`, base);
     const opts = { headers, signal: AbortSignal.timeout(5000) };
     const res = await fetch(url, opts);
@@ -52,7 +88,7 @@ export async function verifySdkAgainstPackage(base: string, token: string, root:
       const out = join(cwd, process.platform === "win32" ? "toolkit.exe" : "toolkit");
       const include = process.env.DEVICE_AGENT_SDK_CURL_INCLUDE;
       const library = process.env.DEVICE_AGENT_SDK_CURL_LIBRARY ?? "-lcurl";
-      const cc = process.env.DEVICE_AGENT_SDK_CC ?? "cc";
+      const cc = ccBin;
       run(
         [
           cc,
@@ -78,6 +114,13 @@ export async function verifySdkAgainstPackage(base: string, token: string, root:
     );
     process.stdout.write(
       `PASS packaged SDK ${lang} ZIP, cache, credential isolation and live request\n`,
+    );
+  }
+
+  if (skipped.length > 0) {
+    process.stdout.write(
+      `SKIP packaged SDK clients without toolchain: ${skipped.join(", ")} ` +
+        "(set DEVICE_AGENT_SDK_PYTHON / DEVICE_AGENT_SDK_CC to a working binary to enable)\n",
     );
   }
 }
