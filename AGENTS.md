@@ -45,7 +45,7 @@
 - `bun run lint` **exit 0**（177 文件，2 warnings / 9 infos，均非阻断）
 - 回归脚本：`bun run db:check` OK（25 表 / 3 迁移 / WAL / FK=1）、`bun run e2e:m3` OK（16 项）、`bun run verify:m4` OK（16 项）、`bun run verify:merge` OK（18 项 + 401 鉴权）、`bun run verify:transport` OK（cookie/Bearer/TLS）、`bun run verify:package` OK、`bun run build` OK（单文件 111.6 MB，含新控制台）
 - `bun run verify:release`：带 `DEVICE_AGENT_RELEASE_KEY` 时通过；未带且清单 `signed=true` 时按预期 exit 1
-- 课程交付物：`docs/边缘计算课程报告.docx`（33 页）、`docs/答辩PPT.pptx`（12 页 16:9）、`docs/演示话术脚本.md`（535 行）；报告/PPT 的测试与基线数字仍停留在 446 / beca801，需统一到 510 / 25 表 / `a267d83` 后重新打包
+- 课程交付物：`docs/边缘计算课程报告.docx`（33 页）、`docs/答辩PPT.pptx`（12 页 16:9）、`docs/演示话术脚本.md`（535 行）；已刷新到 510 pass / 25 表 / `a267d83`，10 张运行截图与交付 ZIP 已重打（2026-12-06）
 
 尚未完成（如实记录）：
 - **SSO 的真实身份校验**：`/api/auth/callback` 未做 IdP code exchange / JWT 验签；配置 issuer/clientId 后只校验 state + 任意非空 code，默认关闭。接真实 IdP 前不能当认证用。
@@ -74,10 +74,10 @@
 - **12.03**：另一条线推 `e35b8ec`（scoped device tools + TLS + SDK 打包 + 答辩文档 + `tests/e2e.sh`）
 - **12.05**：用户裁决「以 `e35b8ec` 为准，只补它没有的」，移植得到 `94b2210`，随后 `65eb8dd` 修文档、`beca801` 对齐 biome schema（429 pass，main）
 - **12.06**：M9 落地（console-auth → FR-27 → 九页控制台 + 静态托管 / embed），446 pass；随后修工具描述符注册表，447 pass；控制台改为默认强制登录，验收脚本统一用 `scripts/console-session.ts` 换 cookie
-- **12.06 晚**：LU-13 计量与发布清单签名、SSO 端点骨架、控制台增强（产品/设备/工作流/定时/日志/图表）落地，481 pass；随后补齐工作流画布、设备事件 SSE、产品建模/校验、设备选择器、日志轮询，507 pass；再补设置页可编辑与工具白名单开关，510 pass；重新 `web:embed`，`bun run build` + `verify:package` OK
+- **12.06 晚**：LU-13 计量与发布清单签名、SSO 端点骨架、控制台增强（产品/设备/工作流/定时/日志/图表）落地，481 pass；随后补齐工作流画布、设备事件 SSE、产品建模/校验、设备选择器、日志轮询，507 pass；再补设置页可编辑与工具白名单开关，510 pass；重新 `web:embed`，`bun run build` + `verify:package` OK；报告/PPT 刷新到 510/25 表，10 张截图与交付 ZIP 重打
 
 **剩余项（截止 12-07）**：
-1. **交付物数字统一**：报告/PPT 仍是 446、beca801、12-05（话术已更新到 510）；统一到 510、25 表、`a267d83`、12-06 后再打 ZIP
+1. **交付物人工核版**：报告/PPT/截图/ZIP 已重打；答辩前再核版式、页码与 ZIP 排除项（不应含 .device_agent / node_modules / dist）
 2. **控制台剩余差距**：登录失败限流；ELK 自动布局；设置保存后的重启提示已做，热加载未做
 3. **答辩机准备**：`bash tests/e2e.sh` 的 SDK python/C 段缺工具链时自动 SKIP；要实跑需装工具链
 4. **设计边界不交付**：A2A、IM、语音（`/api/a2a/agents` 明确 `implemented=false`）；真实 SSO 需补 code exchange

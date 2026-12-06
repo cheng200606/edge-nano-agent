@@ -419,7 +419,7 @@ device-agent/
 
 ### 交付状态（2026-12-06 实测，M9 后）
 
-- 课程交付物已产出：`docs/边缘计算课程报告.docx`（33 页 / 14 表）、`docs/答辩PPT.pptx`（12 页 16:9）、`docs/演示话术脚本.md`（535 行，含翻车补救与 Q&A）
+- 课程交付物已产出：`docs/边缘计算课程报告.docx`（33 页 / 14 表）、`docs/答辩PPT.pptx`（12 页 16:9）、`docs/演示话术脚本.md`（535 行，含翻车补救与 Q&A）；报告/PPT 已按 510 测试 / 25 表刷新，10 张运行截图与交付 ZIP 已重打
 - 质量门：`bun test` **510 pass / 0 fail**（36 文件 / 1852 expect）；`bun run lint` **exit 0**（177 文件，2 warnings / 9 infos，均非阻断）；`db:check` 25 表 / 3 迁移；API 路由 35；`verify:m4` 16 项、`verify:merge` 18 项、`e2e:m3` 16 项、`verify:transport` 全 PASS；`verify:package` PASS；`verify:release` 需带 `DEVICE_AGENT_RELEASE_KEY` 才能复验签名
 
 ---
