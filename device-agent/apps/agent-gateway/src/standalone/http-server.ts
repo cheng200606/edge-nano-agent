@@ -52,7 +52,7 @@ export interface HttpServerOptions {
   security?: HttpSecurity;
   /** 测试注入：默认按 `home` 自动建 ConsoleAuth（默认强制登录） */
   consoleAuth?: ConsoleAuth;
-  /** 测试注入：跳转式 SSO；默认从环境变量读取（未配置时端点回 501） */
+  /** 测试注入：跳转式 SSO 配置诊断。 */
   sso?: SsoService;
   /** A2A 公开入口：`/.well-known/agent-card.json` 与 `/a2a`（JSON-RPC） */
   a2a?: A2AHttpHandler;
@@ -101,7 +101,6 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
   const version = opts.version ?? "0.5.1";
   const { hostname, token, tls } = opts.security ?? resolveHttpSecurity(opts);
   const auth = opts.consoleAuth ?? new ConsoleAuth({ home: opts.home });
-  // SSO 未注入时按环境变量自建：未配置 = 端点 501，而不是"假装有跳转链接"
   const sso = opts.sso ?? new SsoService({ consoleUsername: auth.username });
   // 登录失败限流：默认按环境变量创建（5 次 / 60000ms），测试可注入可控时钟
   const loginLimiter = opts.loginRateLimiter ?? createLoginRateLimiterFromEnv();
@@ -202,42 +201,10 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
       );
     }
 
-    if (pathname === "/api/auth/login-url") {
+    if (pathname === "/api/auth/login-url" || pathname === "/api/auth/callback") {
       if (req.method !== "GET") return methodNotAllowed("GET");
-      const ssoIssue = sso.issue();
-      if (ssoIssue) return jsonError(ssoIssue.status, ssoIssue.code, ssoIssue.message);
-      const login = sso.createLoginUrl(new URL(req.url).origin);
-      return Response.json({
-        mode: "sso",
-        url: login.url,
-        state: login.state,
-        expiresAt: login.expiresAt,
-      });
-    }
-
-    // SSO 回调：校验 state → 签发 da_console_session → 302 回监控页。
-    // 校验失败一律 400 + 英文 code（state 缺失/伪造/过期/重放分开报）。
-    if (pathname === "/api/auth/callback") {
-      if (req.method !== "GET") return methodNotAllowed("GET");
-      const ssoIssue = sso.issue();
-      if (ssoIssue) return jsonError(ssoIssue.status, ssoIssue.code, ssoIssue.message);
-      const result = sso.handleCallback(new URL(req.url));
-      if (!result.ok) {
-        return jsonError(
-          result.status,
-          result.code ?? "SSO_CALLBACK_FAILED",
-          result.message ?? "SSO callback failed.",
-          result.details,
-        );
-      }
-      const issued = auth.issue(result.user ?? auth.username);
-      return new Response(null, {
-        status: 302,
-        headers: {
-          location: result.redirectTo ?? "/workspace/monitoring",
-          "set-cookie": auth.cookieHeader(issued.value, secure),
-        },
-      });
+      const issue = sso.issue();
+      return jsonError(issue.status, issue.code, issue.message);
     }
 
     return jsonError(404, "NOT_FOUND", `no route for ${req.method} ${pathname}`);

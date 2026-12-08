@@ -7,29 +7,30 @@
     <link rel="stylesheet" href="__APP_CSS__" />
   </head>
   <body>
+    <a class="skip-link" href="#view">跳到主内容</a>
     <div id="app" class="app-shell">
       <aside class="sidebar" id="sidebar">
         <div class="brand">
-          <span class="brand-mark">DA</span>
+          <span class="brand-mark" aria-hidden="true"><i></i></span>
           <div class="brand-text">
             <strong>Device Agent</strong>
-            <span>v0.5.1 控制台</span>
+            <span>边缘设备控制台</span>
           </div>
         </div>
-        <nav class="nav" id="nav">
-          <a href="/workspace/monitoring" data-nav="monitoring"><span class="nav-ico">◉</span>实时监控</a>
-          <a href="/workspace/devices" data-nav="devices"><span class="nav-ico">▤</span>产品与设备</a>
-          <a href="/workspace/create" data-nav="create"><span class="nav-ico">＋</span>创建产品</a>
-          <a href="/workspace/tools" data-nav="tools"><span class="nav-ico">⚙</span>工具与技能</a>
-          <a href="/workspace/workflows" data-nav="workflows"><span class="nav-ico">⇄</span>工作流</a>
-          <a href="/workspace/schedules" data-nav="schedules"><span class="nav-ico">◷</span>定时任务</a>
-          <a href="/workspace/logs" data-nav="logs"><span class="nav-ico">☰</span>运行日志</a>
-          <a href="/workspace/settings" data-nav="settings"><span class="nav-ico">⚒</span>设置</a>
-          <a href="/workspace/a2a" data-nav="a2a"><span class="nav-ico">◇</span>A2A</a>
-          <a href="/workspace/about" data-nav="about"><span class="nav-ico">ⓘ</span>关于</a>
+        <nav class="nav" id="nav" aria-label="工作区">
+          <a href="/workspace/monitoring" data-nav="monitoring"><span class="nav-ico" aria-hidden="true">◈</span><span>实时监控</span></a>
+          <a href="/workspace/devices" data-nav="devices"><span class="nav-ico" aria-hidden="true">▤</span><span>产品与设备</span></a>
+          <a href="/workspace/create" data-nav="create"><span class="nav-ico" aria-hidden="true">+</span><span>创建产品</span></a>
+          <a href="/workspace/tools" data-nav="tools"><span class="nav-ico" aria-hidden="true">⚙</span><span>工具与技能</span></a>
+          <a href="/workspace/workflows" data-nav="workflows"><span class="nav-ico" aria-hidden="true">⇄</span><span>工作流</span></a>
+          <a href="/workspace/schedules" data-nav="schedules"><span class="nav-ico" aria-hidden="true">◷</span><span>定时任务</span></a>
+          <a href="/workspace/logs" data-nav="logs"><span class="nav-ico" aria-hidden="true">☰</span><span>运行日志</span></a>
+          <a href="/workspace/settings" data-nav="settings"><span class="nav-ico" aria-hidden="true">⚒</span><span>设置</span></a>
+          <a href="/workspace/a2a" data-nav="a2a"><span class="nav-ico" aria-hidden="true">◇</span><span>A2A</span></a>
+          <a href="/workspace/about" data-nav="about"><span class="nav-ico" aria-hidden="true">ⓘ</span><span>关于</span></a>
         </nav>
         <div class="sidebar-foot">
-          <span id="gateway-state" class="pill">连接中…</span>
+          <span id="gateway-state" class="pill" role="status">连接中…</span>
           <button type="button" id="logout" class="ghost">退出登录</button>
         </div>
       </aside>
@@ -48,10 +49,10 @@
               <span>设备</span>
               <select id="device-select"></select>
             </label>
-            <button type="button" id="theme-toggle" class="ghost" title="切换主题">◐</button>
+            <button type="button" id="theme-toggle" class="ghost theme-toggle" aria-label="深色主题" aria-pressed="false" title="切换主题"><span aria-hidden="true">◐</span></button>
           </div>
         </header>
-        <main id="view" class="view"></main>
+        <main id="view" class="view" tabindex="-1"></main>
         <footer class="statusbar">
           <span id="status-msg">就绪</span>
           <span id="status-devices">设备：—</span>

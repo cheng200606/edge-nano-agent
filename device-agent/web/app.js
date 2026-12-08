@@ -78,7 +78,7 @@
     timersSse: null,
     sseFeed: null,
     eventsSse: null,
-    eventFlushTimer: null,
+    chatController: null,
   };
   let pollTimer = null;
   let clockTimer = null;
@@ -86,6 +86,7 @@
   let logTimer = null;
   let modalEl = null;
   let modalResolve = null;
+  let modalFocus = null;
 
   // ------------------------------------------------------------------ 基础工具
 
@@ -242,7 +243,7 @@
   }
 
   async function api(path, options = {}) {
-    const { body, headers, ...rest } = options;
+    const { body, headers, acceptDegradedHealth, ...rest } = options;
     const init = { credentials: "include", ...rest };
     if (body !== undefined) {
       if (typeof body === "string") {
@@ -268,7 +269,7 @@
         payload = text;
       }
     }
-    if (!res.ok) {
+    if (!res.ok && !(acceptDegradedHealth && res.status === 503 && payload?.checks)) {
       const bodyObject = payload && typeof payload === "object" ? payload : {};
       const details = bodyObject.details;
       const issues = normalizeIssues(
@@ -370,13 +371,17 @@
 
   function setTheme(theme) {
     document.documentElement.dataset.theme = theme;
-    localStorage.setItem(THEME_KEY, theme);
+    document.querySelector("#theme-toggle")?.setAttribute("aria-pressed", String(theme === "dark"));
   }
 
   function applyTheme() {
     const stored = localStorage.getItem(THEME_KEY);
     if (stored === "dark" || stored === "light") return setTheme(stored);
-    setTheme(window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    const preference = window.matchMedia("(prefers-color-scheme: dark)");
+    setTheme(preference.matches ? "dark" : "light");
+    preference.addEventListener("change", (event) => {
+      if (!localStorage.getItem(THEME_KEY)) setTheme(event.matches ? "dark" : "light");
+    });
   }
 
   function flash(node) {
@@ -401,16 +406,19 @@
 
   function openModal(options) {
     closeModal();
+    modalFocus = document.activeElement;
     const root = document.createElement("div");
     root.id = "modal";
     root.className = "modal";
-    root.innerHTML = `<div class="modal-card" style="--modal-w:${Number(options.width) || 780}px" role="dialog" aria-modal="true">
-      <div class="modal-head"><div class="modal-title"><h2>${esc(options.title || "")}</h2>${options.sub ? `<div class="sub">${esc(options.sub)}</div>` : ""}</div><button type="button" class="icon-btn" data-modal-close title="关闭（Esc）">✕</button></div>
+    root.innerHTML = `<div class="modal-card" style="--modal-w:${Number(options.width) || 780}px" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-head"><div class="modal-title"><h2 id="modal-title">${esc(options.title || "")}</h2>${options.sub ? `<div class="sub">${esc(options.sub)}</div>` : ""}</div><button type="button" class="icon-btn" data-modal-close title="关闭（Esc）">✕</button></div>
       <div class="modal-body">${options.body || ""}</div>
       ${options.footer ? `<div class="modal-foot">${options.footer}</div>` : ""}
     </div>`;
     document.body.appendChild(root);
     modalEl = root;
+    document.querySelector("#app").inert = true;
+    document.querySelector(".skip-link").inert = true;
     root.querySelectorAll("[data-modal-close]").forEach((node) => {
       node.addEventListener("click", () => closeModal());
     });
@@ -421,7 +429,7 @@
     const focusTarget =
       root.querySelector("[autofocus]") ||
       root.querySelector("input:not([type=hidden]):not([disabled]), textarea:not([disabled]), select:not([disabled])");
-    if (focusTarget) setTimeout(() => focusTarget.focus(), 20);
+    (focusTarget || root.querySelector("[data-modal-close]")).focus();
     return root;
   }
 
@@ -429,6 +437,10 @@
     if (!modalEl) return;
     modalEl.remove();
     modalEl = null;
+    document.querySelector("#app").inert = false;
+    document.querySelector(".skip-link").inert = false;
+    modalFocus?.focus();
+    modalFocus = null;
     if (modalResolve) {
       const resolve = modalResolve;
       modalResolve = null;
@@ -792,13 +804,16 @@
     root.id = "login-root";
     root.className = "login-view";
     const next = new URLSearchParams(location.search).get("next") || "/workspace/monitoring";
+    document.querySelector(".skip-link").hidden = true;
+    document.title = "登录 · Device Agent 控制台";
     root.innerHTML = `<form class="login-card" id="login-form">
-      <h1>Device Agent 控制台</h1>
-      <p>登录后访问产品、设备、工作流与对话。会话 cookie 12 小时有效。</p>
+      <span class="brand-mark" aria-hidden="true"><i></i></span>
+      <h1>登录控制台</h1>
+      <p>使用 Device Agent 账号管理边缘设备与自动化。</p>
       <div class="form">
         <label class="field"><span>账号</span><input name="username" value="admin" autocomplete="username" required /></label>
         <label class="field"><span>口令</span><input name="password" type="password" autocomplete="current-password" required autofocus /></label>
-        <div id="login-error"></div>
+        <div id="login-error" role="alert"></div>
         <button class="primary" type="submit" id="login-submit">登录</button>
       </div>
     </form>`;
@@ -818,7 +833,13 @@
           method: "POST",
           body: { username: data.get("username"), password: data.get("password") },
         });
-        location.replace(next.startsWith("/") ? next : "/workspace/monitoring");
+        let destination;
+        try { destination = new URL(next, location.origin); } catch { /* 无效的回跳路径 */ }
+        location.replace(
+          destination?.origin === location.origin && Object.hasOwn(PAGES, destination.pathname)
+            ? destination.href
+            : "/workspace/monitoring",
+        );
       } catch (error) {
         errorNode.innerHTML = errorBox(error);
         submit.disabled = false;
@@ -837,9 +858,19 @@
     if (login) login.remove();
 
     document.querySelectorAll("#nav a").forEach((link) => {
-      link.classList.toggle("active", link.getAttribute("href") === location.pathname);
+      const active = link.getAttribute("href") === location.pathname;
+      link.classList.toggle("active", active);
+      if (active) {
+        link.setAttribute("aria-current", "page");
+        if (!bound || location.pathname !== link.closest("nav").dataset.path) {
+          link.scrollIntoView({ block: "nearest", inline: "nearest" });
+          link.closest("nav").dataset.path = location.pathname;
+        }
+      } else {
+        link.removeAttribute("aria-current");
+      }
     });
-    const page = PAGES[location.pathname] || PAGES["/workspace/monitoring"];
+    const page = Object.hasOwn(PAGES, location.pathname) ? PAGES[location.pathname] : PAGES["/workspace/monitoring"];
     document.querySelector("#page-title").textContent = page[0];
     document.querySelector("#page-sub").textContent = page[1];
     document.title = `${page[0]} · Device Agent 控制台`;
@@ -848,11 +879,13 @@
     renderProductSelect();
     renderDeviceSelect();
     status("就绪");
-    if (clockTimer) clearInterval(clockTimer);
-    clockTimer = setInterval(() => {
+    if (clockTimer) return;
+    const updateClock = () => {
       const clock = document.querySelector("#status-clock");
       if (clock) clock.textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
-    }, 1000);
+    };
+    updateClock();
+    clockTimer = setInterval(updateClock, 1000);
   }
 
   let bound = false;
@@ -862,7 +895,7 @@
 
     document.addEventListener("click", (event) => {
       const link = event.target.closest("a[href^='/workspace']");
-      if (!link || event.metaKey || event.ctrlKey || event.shiftKey || link.target === "_blank") return;
+      if (!link || event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || link.target === "_blank") return;
       event.preventDefault();
       navigate(link.getAttribute("href"));
     });
@@ -883,7 +916,9 @@
     });
 
     document.querySelector("#theme-toggle").addEventListener("click", () => {
-      setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+      const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      localStorage.setItem(THEME_KEY, theme);
+      setTheme(theme);
     });
 
     document.querySelector("#logout").addEventListener("click", async () => {
@@ -938,6 +973,8 @@
     const wrap = document.querySelector("#device-select-wrap");
     if (!select) return;
     const devices = Array.isArray(state.devices) ? state.devices : [];
+    const deviceCount = document.querySelector("#status-devices");
+    if (deviceCount) deviceCount.textContent = state.productId ? `设备：${devices.length}` : "设备：—";
     if (wrap) wrap.hidden = false;
     if (devices.length === 0) {
       select.innerHTML = '<option value="">（无设备）</option>';
@@ -988,10 +1025,6 @@
       clearInterval(logTimer);
       logTimer = null;
     }
-    if (state.timersSse) {
-      state.timersSse.stop();
-      state.timersSse = null;
-    }
     if (state.sseFeed) {
       try {
         state.sseFeed.stop();
@@ -999,33 +1032,31 @@
         /* ignore */
       }
       state.sseFeed = null;
+      state.timersSse = null;
     }
-    if (state.eventsSse) {
-      state.eventsSse.close();
-      state.eventsSse = null;
-    }
-    if (state.eventFlushTimer) {
-      clearTimeout(state.eventFlushTimer);
-      state.eventFlushTimer = null;
-    }
+    stopEventStream();
+    state.chatController?.abort();
     closeModal();
-    if (!PAGES[location.pathname]) {
+    if (!Object.hasOwn(PAGES, location.pathname)) {
       history.replaceState(null, "", "/workspace/monitoring");
     }
     renderShell();
-    const view = document.querySelector("#view");
-    if (!view) return;
-    view.innerHTML = '<div class="empty"><span class="spinner"></span> 加载中…</div>';
-    const renderer = RENDERERS[location.pathname] || renderMonitoring;
+    const main = document.querySelector("#view");
+    const view = document.createElement("div");
+    view.className = "route-content";
+    view.innerHTML = '<div class="panel empty" role="status"><span class="spinner"></span> 加载中…</div>';
+    main.replaceChildren(view);
+    const renderer = RENDERERS[location.pathname];
     try {
       await renderer(view);
     } catch (error) {
-      view.innerHTML = errorBox(error);
+      if (view.isConnected) view.innerHTML = errorBox(error);
     }
   }
 
-  async function loadProducts() {
+  async function loadProducts(view) {
     const data = await api("/products");
+    if (view && !view.isConnected) return [];
     state.products = data.products || [];
     const stored = localStorage.getItem(PRODUCT_KEY);
     const found = state.products.find((product) => product.id === stored);
@@ -1034,13 +1065,15 @@
     return state.products;
   }
 
-  async function loadDevices() {
+  async function loadDevices(view) {
     if (!state.productId) {
       state.devices = [];
       renderDeviceSelect();
       return [];
     }
-    const data = await api(`/products/${encodeURIComponent(state.productId)}/devices`);
+    const productId = state.productId;
+    const data = await api(`/products/${encodeURIComponent(productId)}/devices`);
+    if ((view && !view.isConnected) || state.productId !== productId) return [];
     state.devices = data.devices || data.items || [];
     const stored = localStorage.getItem(DEVICE_KEY);
     const remembered = state.devices.find((device) => device.id === stored);
@@ -1369,8 +1402,10 @@
   }
 
   async function renderMonitoring(view) {
-    const products = await loadProducts();
-    const devices = await loadDevices();
+    const products = await loadProducts(view);
+    if (!view.isConnected) return;
+    const devices = await loadDevices(view);
+    if (!view.isConnected) return;
     renderProductSelect();
     if (!state.productId) {
       view.innerHTML = panel(
@@ -1398,12 +1433,13 @@
       quickActions = [];
     }
 
+    if (!view.isConnected) return;
     const online = devices.filter((device) => device.status === "online").length;
     const offline = devices.length - online;
     const isPower = state.productId === "dorm-power";
     const heading = isPower ? 3 : 2;
     const card = (kpi, label, tone = "") =>
-      `<div class="card"><div class="kpi ${tone}">${esc(kpi)}</div><div class="label">${esc(label)}</div></div>`;
+      `<div class="card"><div class="label">${esc(label)}</div><div class="kpi ${tone}">${esc(kpi)}</div></div>`;
     const currentDevice = devices.find((device) => device.id === state.deviceId) || null;
 
     const actionsHtml =
@@ -1411,7 +1447,7 @@
         ? ""
         : panel(
             "快捷动作",
-            "来自 GET /api/dashboard/quick-actions（接口无数据时整块隐藏）",
+            "",
             `<div class="quick-actions">${quickActions
               .map((action) => {
                 const label = action.label || action.id;
@@ -1430,7 +1466,7 @@
             "该产品下还没有注册设备",
             "设备可被 MQTT 遥测自动注册，也可以在创建产品后用 REST / 控制台命令接入。",
           )
-        : `${isPower ? '<div class="power-table" tabindex="0" role="region" aria-label="监测节点表格">' : ""}<table><thead><tr><th>设备</th><th>状态</th><th>最近上报</th><th>遥测</th><th>操作</th></tr></thead><tbody>
+        : `<div class="table-scroll" tabindex="0" role="region" aria-label="监控设备"><table><thead><tr><th>设备</th><th>状态</th><th>最近上报</th><th>遥测</th><th>操作</th></tr></thead><tbody>
                   ${devices
                     .map(
                       (device) => `<tr>
@@ -1442,7 +1478,7 @@
                       </tr>`,
                     )
                     .join("")}
-                </tbody></table>${isPower ? "</div>" : ""}`,
+                </tbody></table></div>`,
       { flush: true, heading, actions: '<button class="ghost" id="refresh-monitor">刷新</button>' },
     );
     const chartPanel = panel(
@@ -1458,11 +1494,11 @@
     const eventPanel = panel("事件流", isPower ? "所选节点的实时事件" : "SSE 实时（断线自动重连；不可用时降级 3 秒轮询）", '<div class="event-list" id="event-list">' + empty("加载中…") + "</div>", { flush: true, heading });
     const chatPanel = panel(
       isPower ? "AI 问答" : "对话",
-      isPower ? "查询当前产品的设备与运行信息" : "SSE：tool_start → tool_result → delta → done",
+      "查询当前产品的设备与运行信息",
       `<div class="chat">
-            <div class="chat-log" id="chat-log"></div>
+            <div class="chat-log" id="chat-log" role="log" aria-label="对话消息"><div class="empty chat-placeholder">输入问题，开始设备问答。</div></div>
             <div class="chat-input">
-              <select id="prompt-kind" title="提示词任务（FR-27，tools=none）">
+              <select id="prompt-kind" aria-label="对话模式" title="提示词任务（FR-27，tools=none）">
                 <option value="none">普通对话</option>
                 <option value="device.modeling">device.modeling</option>
                 <option value="device.simulator.behavior">device.simulator.behavior</option>
@@ -1470,7 +1506,7 @@
                 <option value="device.event.payload.generate">device.event.payload.generate</option>
                 <option value="sdk.bundle.enhance">sdk.bundle.enhance</option>
               </select>
-              <input id="chat-input" placeholder="问：当前设备在线情况？" />
+              <input id="chat-input" aria-label="对话消息" placeholder="问：当前设备在线情况？" />
               <button class="primary" id="chat-send">发送</button>
             </div>
           </div>`,
@@ -1485,18 +1521,13 @@
           ${card(offline, "离线", offline > 0 ? "warn" : "")}
         </div>
         ${actionsHtml}
-        <div class="split"><div class="stack">${devicePanel}${chartPanel}${eventPanel}</div>${chatPanel}</div>`;
+        <div class="split"><div class="stack">${chartPanel}${devicePanel}${eventPanel}</div>${chatPanel}</div>`;
 
     const dorm = view.querySelector("#dorm-panel");
     if (dorm) {
       mountDormPanel(dorm);
-      document.querySelector("#page-title").textContent = "多场景用电安全与限电自治 · 实时监控";
-      document.querySelector("#page-sub").textContent = "多场景用电安全控制台";
     }
-    const refresh = async () => {
-      await loadDevices();
-      renderRoute();
-    };
+    const refresh = () => renderRoute();
     view.querySelector("#refresh-monitor").addEventListener("click", refresh);
     view.querySelectorAll("[data-inspect]").forEach((button) => {
       button.addEventListener("click", () => inspectDevice(button.dataset.inspect));
@@ -1507,18 +1538,17 @@
         if (state.deviceId) localStorage.setItem(DEVICE_KEY, state.deviceId);
         if (isPower) {
           await renderRoute();
-          view.querySelector("#power-telemetry")?.scrollIntoView();
+          document.querySelector("#power-telemetry")?.scrollIntoView();
           return;
         }
         renderDeviceSelect();
         const sub = view.querySelector("#chart-sub");
         if (sub) sub.textContent = `${state.deviceId} · 最近 ${CHART_LIMIT} 条遥测`;
-        await loadTelemetry(view, { silent: false });
         const events = view.querySelector("#event-list");
         if (events) events.innerHTML = empty("加载中…");
         if (pollTimer) clearInterval(pollTimer);
-        stopEventStream();
         startEventStream(view);
+        loadTelemetry(view, { silent: false });
       });
     });
 
@@ -1539,7 +1569,7 @@
     bindChat(view);
     startEventStream(view);
     if (currentDevice) {
-      await loadTelemetry(view, { silent: false });
+      loadTelemetry(view, { silent: false });
       chartTimer = setInterval(() => {
         if (!document.body.contains(view) || !document.querySelector("#telemetry-chart")) {
           clearInterval(chartTimer);
@@ -1593,6 +1623,7 @@
     });
 
     const add = (role, text, extraClass = "") => {
+      log.querySelector(".chat-placeholder")?.remove();
       const node = document.createElement("div");
       node.className = `msg ${role} ${extraClass}`.trim();
       node.textContent = text;
@@ -1602,10 +1633,15 @@
     };
 
     const run = async () => {
+      if (send.disabled) return;
       const message = input.value.trim();
       if (!message && state.promptKind === "none") return;
       input.value = "";
       send.disabled = true;
+      send.textContent = "回复中…";
+      const controller = new AbortController();
+      state.chatController = controller;
+      let ended = false;
       add("user", message || `[${state.promptKind}]`);
       let assistant = null;
       const ensureAssistant = () => {
@@ -1634,6 +1670,7 @@
           credentials: "include",
           headers: { "content-type": "application/json" },
           body: JSON.stringify(payload),
+          signal: controller.signal,
         });
         if (res.status === 401) return goLogin();
         if (!res.ok) {
@@ -1666,26 +1703,29 @@
                 else if (event.kind === "tool_result") add("tool", `✓ ${event.toolName}${event.toolOutput?.isError ? "（失败）" : ""}`);
                 else if (event.kind === "error") add("tool", `✕ ${event.errorCode || "ERROR"} ${event.text || ""}`);
                 else if (event.kind === "done") {
-                  ensureAssistant();
-                  assistant.dataset.done = "1";
+                  ended = true;
+                  if (assistant) assistant.dataset.done = "1";
                 }
               }
             }
             index = buffer.indexOf("\n\n");
           }
         }
+        if (!ended) add("tool", "✕ 对话连接提前中断，请重试。");
       } catch (error) {
-        add("tool", `✕ ${error instanceof ApiError ? error.code : "ERROR"} ${error.message}`);
+        if (!controller.signal.aborted) add("tool", `✕ ${error instanceof ApiError ? error.code : "ERROR"} ${error.message}`);
       } finally {
         if (assistant) assistant.dataset.done = "1";
+        if (state.chatController === controller) state.chatController = null;
         send.disabled = false;
+        send.textContent = "发送";
         log.scrollTop = log.scrollHeight;
       }
     };
 
     send.addEventListener("click", run);
     input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !event.shiftKey) {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault();
         run();
       }
@@ -1697,10 +1737,6 @@
       state.eventsSse.close();
       state.eventsSse = null;
     }
-    if (state.eventFlushTimer) {
-      clearTimeout(state.eventFlushTimer);
-      state.eventFlushTimer = null;
-    }
   }
 
   function eventRowHtml(event) {
@@ -1710,6 +1746,7 @@
   }
 
   async function startEventStream(view) {
+    stopEventStream();
     const list = view.querySelector("#event-list");
     if (!list || !state.productId || !state.deviceId) {
       if (list) list.innerHTML = empty("没有可观察的设备。");
@@ -1718,10 +1755,22 @@
     const productId = state.productId;
     const deviceId = state.deviceId;
     const buffer = [];
-    const seen = new Set();
     let cursor = 0;
     let stopped = false;
     let attempts = 0;
+    let source = null;
+    let flushTimer = null;
+    let retryTimer = null;
+    const controller = new AbortController();
+    state.eventsSse = {
+      close() {
+        stopped = true;
+        controller.abort();
+        source?.close();
+        clearTimeout(flushTimer);
+        clearTimeout(retryTimer);
+      },
+    };
 
     const render = () => {
       if (stopped || !document.body.contains(list)) return;
@@ -1729,7 +1778,6 @@
         list.innerHTML = empty("暂时没有事件。");
         return;
       }
-      buffer.sort((a, b) => Number(b.id) - Number(a.id));
       const html = buffer
         .slice(0, 50)
         .map((event) => eventRowHtml(event))
@@ -1737,29 +1785,28 @@
       if (list.innerHTML !== html) list.innerHTML = html;
     };
     const schedule = () => {
-      if (state.eventFlushTimer) return;
-      state.eventFlushTimer = setTimeout(() => {
-        state.eventFlushTimer = null;
+      if (flushTimer) return;
+      flushTimer = setTimeout(() => {
+        flushTimer = null;
         render();
       }, 120);
     };
     const add = (event) => {
-      if (!event || seen.has(event.id)) return;
-      seen.add(event.id);
-      buffer.push(event);
-      if (buffer.length > 200) buffer.shift();
-      if (Number.isFinite(Number(event.id)) && Number(event.id) > cursor) {
-        cursor = Number(event.id);
-      }
+      const id = Number(event?.id);
+      if (stopped || !Number.isSafeInteger(id) || id <= cursor) return;
+      cursor = id;
+      buffer.unshift(event);
+      if (buffer.length > 50) buffer.pop();
       schedule();
     };
 
     try {
       const raw = await api(
         `/products/${encodeURIComponent(productId)}/devices/${encodeURIComponent(deviceId)}/events?limit=20`,
+        { signal: controller.signal },
       );
       const seed = Array.isArray(raw) ? raw : raw.items || raw.events || [];
-      for (const event of seed) add(event);
+      for (const event of [...seed].sort((a, b) => Number(a.id) - Number(b.id))) add(event);
       render();
     } catch {
       // 首屏失败不阻塞 SSE；后续事件仍可能到达
@@ -1768,7 +1815,6 @@
 
     const fallback = (reason) => {
       if (stopped) return;
-      stopped = true;
       stopEventStream();
       if (pollTimer) {
         clearInterval(pollTimer);
@@ -1787,14 +1833,12 @@
       }
       const params = new URLSearchParams({ productId, deviceId });
       if (cursor > 0) params.set("since", String(cursor));
-      let source;
       try {
         source = new EventSource(`${API}/device-events/stream?${params.toString()}`);
       } catch {
         fallback("SSE 连接失败");
         return;
       }
-      state.eventsSse = source;
       source.addEventListener("ready", (event) => {
         try {
           const data = JSON.parse(event.data);
@@ -1814,11 +1858,10 @@
       });
       source.onerror = () => {
         source.close();
-        if (state.eventsSse === source) state.eventsSse = null;
         if (stopped) return;
         if (attempts < 3) {
           attempts += 1;
-          setTimeout(connect, attempts * 1000);
+          retryTimer = setTimeout(connect, attempts * 1000);
         } else {
           fallback("SSE 重连失败");
         }
@@ -1833,21 +1876,29 @@
       if (list) list.innerHTML = empty("没有可观察的设备。");
       return;
     }
-    const deviceId = state.deviceId;
+    const { deviceId, productId } = state;
+    const controller = new AbortController();
+    state.eventsSse = { close: () => controller.abort() };
+    let loading = false;
     const load = async () => {
+      if (loading) return;
+      loading = true;
       try {
         const raw = await api(
-          `/products/${encodeURIComponent(state.productId)}/devices/${encodeURIComponent(deviceId)}/events?limit=12`,
+          `/products/${encodeURIComponent(productId)}/devices/${encodeURIComponent(deviceId)}/events?limit=12`,
+          { signal: controller.signal },
         );
         const events = Array.isArray(raw) ? raw : raw.items || [];
-        if (!document.body.contains(list)) return;
+        if (controller.signal.aborted || !list.isConnected) return;
         if (events.length === 0) {
           list.innerHTML = empty("暂时没有事件。");
           return;
         }
         list.innerHTML = events.slice(0, 12).map((event) => eventRowHtml(event)).join("");
       } catch (error) {
-        if (document.body.contains(list)) list.innerHTML = errorBox(error);
+        if (!controller.signal.aborted && list.isConnected) list.innerHTML = errorBox(error);
+      } finally {
+        loading = false;
       }
     };
     load();
@@ -2100,47 +2151,70 @@
   async function loadTelemetry(view, options = {}) {
     const host = view.querySelector("#telemetry-chart");
     if (!host || !state.productId || !state.deviceId) return;
+    const { productId, deviceId } = state;
+    const scope = JSON.stringify([productId, deviceId]);
+    if (options.silent && host.dataset.pending === scope) return;
+    const request = String(Number(host.dataset.request || 0) + 1);
+    host.dataset.request = request;
+    host.dataset.pending = scope;
+    const current = () => host.isConnected && host.dataset.request === request &&
+      state.productId === productId && state.deviceId === deviceId;
     try {
       const raw = await api(
         `/products/${encodeURIComponent(state.productId)}/devices/${encodeURIComponent(state.deviceId)}/metrics?limit=${CHART_LIMIT}`,
       );
-      if (!document.body.contains(host)) return;
+      if (!current()) return;
       const fieldSelect = view.querySelector("#chart-field");
       const windowSelect = view.querySelector("#chart-window");
       const windowMs = Number(windowSelect?.value || 0);
       const { samples, field, available } = extractTelemetry(raw, fieldSelect?.value || "", windowMs);
       if (fieldSelect) {
         const previous = fieldSelect.value;
-        fieldSelect.innerHTML =
-          '<option value="">自动</option>' +
+        const fieldOptions = '<option value="">自动</option>' +
           available
             .map((name) => `<option value="${esc(name)}"${name === previous ? " selected" : ""}>${esc(name)}</option>`)
             .join("");
-        if (available.includes(previous)) fieldSelect.value = previous;
+        const fields = JSON.stringify(available);
+        if (fieldSelect.dataset.fields !== fields) {
+          fieldSelect.innerHTML = fieldOptions;
+          fieldSelect.dataset.fields = fields;
+          if (available.includes(previous)) fieldSelect.value = previous;
+        }
       }
       const sub = view.querySelector("#chart-sub");
       const windowLabel =
         windowMs === 300000 ? "近 5 分钟" : windowMs === 3600000 ? "近 1 小时" : windowMs === 86400000 ? "近 24 小时" : "全部";
       if (sub) sub.textContent = `${state.deviceId} · ${field || "—"} · ${windowLabel} · ${samples.length} 点`;
       if (samples.length === 0) {
+        delete host.dataset.chartMarkup;
         host.innerHTML = richEmpty(
           "该窗口内没有遥测数据",
           "设备上报 temp（或任意数值字段）后，这里会自动出现折线；可换字段或时间窗，或点“刷新图表”。",
         );
         return;
       }
-      host.innerHTML = svgLineChart(samples, field || "value", state.deviceId);
+      const html = svgLineChart(samples, field || "value", deviceId);
+      if (options.silent && host.dataset.chartMarkup === html) return;
+      host.dataset.chartMarkup = html;
+      host.innerHTML = html;
       bindChartHover(host, samples, field || "value");
     } catch (error) {
-      if (!document.body.contains(host)) return;
-      if (!options.silent) host.innerHTML = errorBox(error);
+      if (current() && !options.silent) {
+        delete host.dataset.chartMarkup;
+        host.innerHTML = errorBox(error);
+      }
+    } finally {
+      if (host.dataset.request === request) delete host.dataset.pending;
     }
   }
 
   // ------------------------------------------------------------------ 产品与设备
 
   async function renderDevices(view) {
-    const [products, devices] = await Promise.all([loadProducts(), loadDevices()]);
+    const products = await loadProducts(view);
+    if (!view.isConnected) return;
+    const devices = await loadDevices(view);
+    if (!view.isConnected) return;
     renderProductSelect();
     if (!state.productId) {
       view.innerHTML = panel(
@@ -2182,7 +2256,7 @@
               "该产品下还没有设备",
               "设备可通过 MQTT 遥测自动注册；注册后可改期望状态、打标签、下发命令。",
             )
-          : `<table><thead><tr><th>设备</th><th>状态</th><th>最近上报</th><th>期望状态</th><th>操作</th></tr></thead><tbody>${devices
+          : `<div class="table-scroll" tabindex="0" role="region" aria-label="产品设备"><table><thead><tr><th>设备</th><th>状态</th><th>最近上报</th><th>期望状态</th><th>操作</th></tr></thead><tbody>${devices
               .map(
                 (device) => `<tr>
                   <td class="mono">${esc(device.id)}</td>
@@ -2192,7 +2266,7 @@
                   <td class="row table-actions"><button class="ghost" data-inspect="${esc(device.id)}">详情</button><button class="ghost" data-desired="${esc(device.id)}">期望状态</button><button class="ghost" data-tags="${esc(device.id)}">标签</button></td>
                 </tr>`,
               )
-              .join("")}</tbody></table>`,
+              .join("")}</tbody></table></div>`,
         { flush: true, actions: '<button class="ghost" id="batch-tags">批量打标</button>' },
       )}
       ${panel(
@@ -2201,10 +2275,10 @@
         commands.length === 0
           ? empty("DeviceSpec.commands 为空。")
           : `<div class="form">
-              <label class="field"><span>设备</span><select id="cmd-device">${devices.map((device) => `<option value="${esc(device.id)}">${esc(device.id)}</option>`).join("")}</select></label>
+              <label class="field"><span>设备</span><select id="cmd-device">${devices.map((device) => `<option value="${esc(device.id)}"${device.id === state.deviceId ? " selected" : ""}>${esc(device.id)}</option>`).join("") || '<option value="">暂无设备</option>'}</select></label>
               <label class="field"><span>命令</span><select id="cmd-name">${commands.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join("")}</select></label>
               <label class="field"><span>参数（JSON）</span><textarea id="cmd-input">{}</textarea></label>
-              <div class="row"><button class="primary" id="cmd-send">下发并等待回执</button><span class="muted" id="cmd-result"></span></div>
+              <div class="row"><button class="primary" id="cmd-send"${devices.length ? "" : " disabled"}>下发并等待回执</button><span class="muted" id="cmd-result" role="status"></span></div>
             </div>`,
       )}`;
 
@@ -2268,11 +2342,15 @@
             `/products/${encodeURIComponent(state.productId)}/devices/${encodeURIComponent(view.querySelector("#cmd-device").value)}/commands`,
             {
               method: "POST",
-              body: { command: view.querySelector("#cmd-name").value, input },
+              body: { id: view.querySelector("#cmd-name").value, input },
             },
           );
-          result.innerHTML = `<span class="badge-code">${esc(response?.code || "PENDING")}</span> ${esc(short(JSON.stringify(response), 120))}`;
-          toast(`命令已下发（${response?.status || "pending"}）`, "success");
+          const label = commandStatusLabels[response.status] || response.status || "已收到回执";
+          const detail = response.error
+            ? (typeof response.error === "string" ? response.error : JSON.stringify(response.error))
+            : "";
+          result.textContent = [label, response.requestId, detail].filter(Boolean).join(" · ");
+          toast(label, response.ok ? "success" : "error");
         } catch (error) {
           errorNodeSafe(result, error, "下发失败");
           failToast(error);
@@ -2393,7 +2471,7 @@
         );
         return;
       }
-      body.innerHTML = `<table><thead><tr><th>版本</th><th>备注</th><th>发布时间</th><th>快照</th></tr></thead><tbody>${items
+      body.innerHTML = `<div class="table-scroll" tabindex="0" role="region" aria-label="产品版本"><table><thead><tr><th>版本</th><th>备注</th><th>发布时间</th><th>快照</th></tr></thead><tbody>${items
         .map(
           (item) => `<tr>
             <td class="mono">v${esc(item.version ?? item.id ?? "—")}</td>
@@ -2402,7 +2480,7 @@
             <td><button class="ghost" data-version-snapshot="${esc(JSON.stringify(item))}">查看</button></td>
           </tr>`,
         )
-        .join("")}</tbody></table>`;
+        .join("")}</tbody></table></div>`;
       body.querySelectorAll("[data-version-snapshot]").forEach((button) => {
         button.addEventListener("click", () => {
           let parsed = null;
@@ -3098,6 +3176,23 @@
     return `<div class="notice"><strong>已写入 config.json。</strong> ${result?.restartRequired ? "重启网关后生效；当前运行期仍使用旧配置。" : ""} 密钥字段只在提交新值时覆盖，留空表示保持。</div>`;
   }
 
+  function bindToolWhitelist(all, toggles, configured) {
+    const available = new Set(toggles.map((toggle) => toggle.value));
+    const hidden = configured.filter((name) => !available.has(name));
+    for (const toggle of toggles) {
+      toggle.addEventListener("change", () => {
+        all.checked = false;
+      });
+    }
+    all.addEventListener("change", () => {
+      for (const toggle of toggles) toggle.checked = all.checked;
+    });
+    return () => {
+      const selected = toggles.filter((toggle) => toggle.checked).map((toggle) => toggle.value);
+      return all.checked ? [] : [...hidden, ...selected];
+    };
+  }
+
   async function renderTools(view) {
     const [data, configData] = await Promise.all([
       api("/tool-catalog"),
@@ -3130,45 +3225,34 @@
         <span class="muted">保存后写入 config.json，重启网关生效</span>
       </div>
       <div id="tools-status"></div>
-      <table><thead><tr><th>允许</th><th>工具</th><th>分组</th><th>审批</th><th>说明</th></tr></thead><tbody>${tools
+      <div class="table-scroll" tabindex="0" role="region" aria-label="工具目录"><table><thead><tr><th>允许</th><th>工具</th><th>分组</th><th>审批</th><th>说明</th></tr></thead><tbody>${tools
         .map(
           (tool) => `<tr><td><input type="checkbox" class="tool-toggle" name="tool" value="${esc(tool.name)}"${allAllowed || configured.includes(tool.name) ? " checked" : ""} /></td><td class="mono">${esc(tool.name)}</td><td>${esc(tool.group || "other")}</td><td>${esc(tool.approval || "never")}</td><td class="muted">${esc(short(tool.description, 110))}</td></tr>`,
         )
-        .join("")}</tbody></table>
+        .join("")}</tbody></table></div>
       <div class="notice">技能开关：当前运行时按 <span class="mono">.agents/skills/*/SKILL.md</span> 的 <span class="mono">requires</span> 裁剪，控制台暂未提供持久化技能开关（不做假开关）。</div>`,
     );
     const all = view.querySelector("#tools-all");
     const toggles = Array.from(view.querySelectorAll(".tool-toggle"));
     const statusNode = view.querySelector("#tools-status");
-    const syncAll = () => {
-      if (!all) return;
-      all.checked = toggles.every((toggle) => toggle.checked);
-    };
-    toggles.forEach((toggle) =>
-      toggle.addEventListener("change", () => {
-        if (all && all.checked && !toggle.checked) all.checked = false;
-        syncAll();
-      }),
-    );
-    all?.addEventListener("change", () => {
-      toggles.forEach((toggle) => {
-        toggle.checked = all.checked;
-      });
-    });
-    view.querySelector("#tools-save").addEventListener("click", async () => {
-      const selected = toggles.filter((toggle) => toggle.checked).map((toggle) => toggle.value);
-      const allChecked = toggles.length > 0 && selected.length === toggles.length;
-      if (selected.length === 0) {
-        toast("至少选择一个工具；空白名单表示全部允许，不能用来表达“全部禁用”", "error");
+    const readWhitelist = bindToolWhitelist(all, toggles, configured);
+    const save = view.querySelector("#tools-save");
+    save.addEventListener("click", async () => {
+      const selected = readWhitelist();
+      if (!all.checked && selected.length === 0) {
+        toast("至少选择一个工具，或明确选择「全部允许」", "error");
         return;
       }
+      save.disabled = true;
       try {
-        const result = await saveConfigPatch({ permissions: { tools: allChecked ? [] : selected } });
+        const result = await saveConfigPatch({ permissions: { tools: selected } });
         statusNode.innerHTML = restartRequiredNotice(result);
         toast("工具白名单已保存", "success");
       } catch (error) {
         statusNode.innerHTML = errorBox(error);
         failToast(error);
+      } finally {
+        save.disabled = false;
       }
     });
   }
@@ -3351,11 +3435,11 @@
       );
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
-      const trigger = `<div class="wf-node trigger" data-node-id="trigger" style="left:${state.positions.trigger.x}px;top:${state.positions.trigger.y}px"><div class="wf-node-head"><span class="wf-node-id">trigger</span><span class="wf-node-type">事件入口</span></div><div class="wf-node-summary">规则触发器（事件 / 遥测 / 上下线）</div></div>`;
+      const trigger = `<button type="button" aria-pressed="false" class="wf-node trigger" data-node-id="trigger" style="left:${state.positions.trigger.x}px;top:${state.positions.trigger.y}px"><span class="wf-node-head"><span class="wf-node-id">trigger</span><span class="wf-node-type">事件入口</span></span><span class="wf-node-summary">规则触发器（事件 / 遥测 / 上下线）</span></button>`;
       const steps = state.flow.steps
         .map((step) => {
           const position = state.positions[step.id];
-          return `<div class="wf-node type-${esc(step.type)}" data-node-id="${esc(step.id)}" style="left:${position.x}px;top:${position.y}px"><div class="wf-node-head"><span class="wf-node-id">${esc(step.id)}</span><span class="wf-node-type">${esc(WORKFLOW_NODE_LABELS[step.type] || step.type)}</span></div><div class="wf-node-summary">${esc(nodeSummary(step))}</div></div>`;
+          return `<button type="button" aria-pressed="false" class="wf-node type-${esc(step.type)}" data-node-id="${esc(step.id)}" style="left:${position.x}px;top:${position.y}px"><span class="wf-node-head"><span class="wf-node-id">${esc(step.id)}</span><span class="wf-node-type">${esc(WORKFLOW_NODE_LABELS[step.type] || step.type)}</span></span><span class="wf-node-summary">${esc(nodeSummary(step))}</span></button>`;
         })
         .join("");
       canvas.innerHTML = `<svg class="wf-edges" aria-hidden="true"></svg>${trigger}${steps}`;
@@ -3367,7 +3451,7 @@
           selectNode(node.dataset.nodeId);
         });
         node.addEventListener("pointerdown", (event) => {
-          if (event.button !== 0) return;
+          if (event.button !== 0 || !event.isPrimary) return;
           const id = node.dataset.nodeId;
           const start = state.positions[id];
           if (!start) return;
@@ -3383,7 +3467,7 @@
           };
           const move = (moveEvent) => {
             const dragging = state.dragging;
-            if (!dragging || dragging.id !== id) return;
+            if (!dragging || dragging.id !== id || moveEvent.pointerId !== event.pointerId) return;
             const dx = moveEvent.clientX - dragging.startX;
             const dy = moveEvent.clientY - dragging.startY;
             if (Math.abs(dx) + Math.abs(dy) > 3) dragging.moved = true;
@@ -3394,13 +3478,13 @@
             node.style.top = `${position.y}px`;
             renderEdges();
           };
-          const up = () => {
-            window.removeEventListener("pointermove", move);
-            window.removeEventListener("pointerup", up);
-            if (state.dragging?.id === id) setTimeout(() => (state.dragging = null), 0);
+          const stop = () => {
+            node.removeEventListener("pointermove", move);
+            node.removeEventListener("lostpointercapture", stop);
+            if (state.dragging?.id === id) state.dragging = null;
           };
-          window.addEventListener("pointermove", move);
-          window.addEventListener("pointerup", up);
+          node.addEventListener("pointermove", move);
+          node.addEventListener("lostpointercapture", stop);
         });
       });
       if (state.selectedId) selectNode(state.selectedId);
@@ -3414,7 +3498,9 @@
       if (id !== "trigger" && !step) return;
       state.selectedId = id;
       canvas.querySelectorAll(".wf-node").forEach((node) => {
-        node.classList.toggle("selected", node.dataset.nodeId === id);
+        const selected = node.dataset.nodeId === id;
+        node.classList.toggle("selected", selected);
+        node.setAttribute("aria-pressed", String(selected));
       });
       editor.hidden = false;
       if (id === "trigger") {
@@ -4015,7 +4101,7 @@
             "点击右上角「新建工作流」，用表单 + 画布创建第一条规则；保存前会做 JSON 校验与图结构校验。",
             '<button class="primary" id="wf-empty-new">新建工作流</button>',
           )
-        : `<table><thead><tr><th>规则</th><th>状态</th><th>触发</th><th>模式</th><th>更新</th><th>操作</th></tr></thead><tbody>${items
+        : `<div class="table-scroll" tabindex="0" role="region" aria-label="工作流列表"><table><thead><tr><th>规则</th><th>状态</th><th>触发</th><th>模式</th><th>更新</th><th>操作</th></tr></thead><tbody>${items
             .map((workflow) => {
               const trigger = objectValue(workflow.trigger);
               const triggerText = `${trigger.kind || "?"}${trigger.eventName ? ` · ${trigger.eventName}` : ""}${trigger.eventType ? ` · ${trigger.eventType}` : ""}`;
@@ -4034,7 +4120,7 @@
                 </td>
               </tr>`;
             })
-            .join("")}</tbody></table>`,
+            .join("")}</tbody></table></div>`,
       {
         flush: true,
         actions:
@@ -4112,7 +4198,7 @@
         "在下方填写指令、调度类型与表达式创建第一条；创建、暂停、执行、取消都会通过 SSE 实时推送。",
       );
     }
-    return `<table><thead><tr><th>指令</th><th>调度</th><th>下次执行（任务时区）</th><th>上次执行</th><th>状态</th><th>操作</th></tr></thead><tbody>${items
+    return `<div class="table-scroll" tabindex="0" role="region" aria-label="定时任务列表"><table><thead><tr><th>指令</th><th>调度</th><th>下次执行（任务时区）</th><th>上次执行</th><th>状态</th><th>操作</th></tr></thead><tbody>${items
       .map((timer) => {
         const tz = timer.timezone || "UTC";
         const next = timer.nextRunAt
@@ -4126,14 +4212,14 @@
           <td class="muted">${last}</td>
           <td><span class="pill ${timer.status === "active" ? "ok" : "warn"}">${esc(timer.status)}</span></td>
           <td class="row table-actions">
-            <button class="ghost" data-timer-toggle="${esc(timer.timerId)}" data-status="${esc(timer.status)}">${timer.status === "active" ? "暂停" : "恢复"}</button>
+            <button class="ghost" data-timer-toggle="${esc(timer.timerId)}" data-status="${esc(timer.status)}"${["active", "paused"].includes(timer.status) ? "" : " disabled"}>${timer.status === "active" ? "暂停" : "恢复"}</button>
             <button class="ghost" data-timer-edit="${esc(timer.timerId)}">修改</button>
             <button class="ghost" data-timer-runs="${esc(timer.timerId)}">执行历史</button>
             <button class="ghost danger" data-timer-delete="${esc(timer.timerId)}">取消</button>
           </td>
         </tr>`;
       })
-      .join("")}</tbody></table>`;
+      .join("")}</tbody></table></div>`;
   }
 
   function timerEventRow(evt, tzById) {
@@ -4345,15 +4431,16 @@
   async function renderSchedules(view) {
     const data = await api("/timers?limit=200");
     const items = data.items || [];
+    if (!view.isConnected) return;
     state.timers = items;
     view.innerHTML = `
-      ${panel("定时任务", "nextRunAt 按任务自身 timezone 显示；修改 / 暂停 / 恢复 / 取消全部接线", `<div id="timers-body">${timerRowsBody(items)}</div>`, {
+      ${panel("定时任务", "下次执行时间按各任务的时区显示", `<div id="timers-body">${timerRowsBody(items)}</div>`, {
         flush: true,
         actions: `<span class="pill" id="timer-count">${items.length} 条</span><button class="ghost" id="timer-refresh">刷新</button>`,
       })}
       ${panel(
         "实时事件",
-        "GET /api/timers/events（SSE）· 100ms 合并一批渲染 · 断线指数退避重连",
+        "跟踪任务状态变化，连接中断后自动重试",
         `<div class="sse-toolbar"><span id="sse-state" class="pill">连接中…</span><button class="ghost" id="sse-retry" hidden>重新连接</button><span class="muted" id="sse-count">0 条</span><span class="muted" id="sse-stats">等待事件…</span><button class="ghost" id="sse-clear">清空</button></div><div class="event-feed" id="timer-feed">${richEmpty("等待定时任务事件", "创建、暂停、执行、完成、取消都会实时推送；断线后自动重连，最多 5 次。")}</div>`,
         { flush: true },
       )}
@@ -4373,22 +4460,27 @@
         </div>`,
       )}`;
 
+    let timerRevision = 0;
     const refresh = async () => {
+      const revision = ++timerRevision;
       try {
         const latest = await api("/timers?limit=200");
+        if (!view.isConnected || revision !== timerRevision) return;
         const nextItems = latest.items || [];
+        tzById.clear();
+        for (const timer of nextItems) tzById.set(timer.timerId, timer.timezone || "UTC");
         state.timers = nextItems;
         const body = view.querySelector("#timers-body");
         if (body) body.innerHTML = timerRowsBody(nextItems);
         const count = view.querySelector("#timer-count");
         if (count) count.textContent = `${nextItems.length} 条`;
-        bindTimerActions(view, nextItems);
+        bindTimerActions(view, nextItems, refresh);
       } catch (error) {
         failToast(error);
       }
     };
 
-    bindTimerActions(view, items);
+    bindTimerActions(view, items, refresh);
     view.querySelector("#timer-refresh").addEventListener("click", refresh);
 
     const create = view.querySelector("#timer-create");
@@ -4508,6 +4600,9 @@
       stream.start();
     });
     view.querySelector("#sse-clear").addEventListener("click", () => {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+      pending = [];
       feed.innerHTML = richEmpty("已清空显示", "新事件仍会继续推送。");
       rendered = 0;
       batches = 0;
@@ -4516,7 +4611,7 @@
     });
   }
 
-  function bindTimerActions(scope, items) {
+  function bindTimerActions(scope, items, refresh) {
     scope.querySelectorAll("[data-timer-toggle]").forEach((button) => {
       button.addEventListener("click", async () => {
         const next = button.dataset.status === "active" ? "paused" : "active";
@@ -4527,6 +4622,7 @@
             body: { status: next },
           });
           toast(next === "paused" ? "定时任务已暂停" : "定时任务已恢复", "success");
+          await refresh();
         } catch (error) {
           failToast(error);
         } finally {
@@ -4553,7 +4649,7 @@
         try {
           await api(`/timers/${encodeURIComponent(timer.timerId)}`, { method: "DELETE" });
           toast(`定时任务已取消：${timer.timerId}`, "success");
-          button.disabled = true;
+          await refresh();
         } catch (error) {
           failToast(error);
         }
@@ -4678,7 +4774,7 @@
       "日志文件",
       "JSONL，按天切分；查看尾部 200 行或直接下载",
       `<div id="log-error"></div>
-      <table><thead><tr><th>文件</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>${items
+      <div class="table-scroll" tabindex="0" role="region" aria-label="运行日志文件"><table><thead><tr><th>文件</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>${items
         .map(
           (file) => `<tr>
             <td class="mono">${esc(file.name)}</td>
@@ -4687,7 +4783,7 @@
             <td class="row table-actions"><button class="ghost" data-log-tail="${esc(file.name)}">加载尾部</button><button class="primary" data-log-download="${esc(file.name)}">下载</button></td>
           </tr>`,
         )
-        .join("")}</tbody></table>
+        .join("")}</tbody></table></div>
       <h3 class="section-title">尾部预览 <span class="muted small" id="log-caption">（选择文件后加载）</span></h3>
       <pre class="json" id="log-tail" style="max-height:520px">（尚未加载）</pre>`,
       {
@@ -4700,25 +4796,37 @@
     const caption = view.querySelector("#log-caption");
     const auto = view.querySelector("#log-auto");
     let activeName = items[0]?.name || null;
+    let revision = 0;
+    let loading = false;
     const load = async (name, quiet = false) => {
+      if (quiet && loading) return;
+      const request = ++revision;
+      const current = () => tail.isConnected && revision === request;
+      loading = true;
       activeName = name;
       if (caption) caption.textContent = `${name}${auto?.checked ? " · 自动刷新 2s" : ""}`;
       if (!quiet) tail.textContent = "加载中…";
       try {
         const data = await api(`/logs/tail?file=${encodeURIComponent(name)}&lines=200`);
+        if (!current()) return;
+        const follow = !quiet || tail.scrollHeight - tail.scrollTop - tail.clientHeight < 30;
         const text = (data.lines || []).join("\n") || "（空文件）";
         if (tail.textContent !== text) tail.textContent = text;
-        tail.scrollTop = tail.scrollHeight;
+        if (follow) tail.scrollTop = tail.scrollHeight;
       } catch (error) {
+        if (!current()) return;
         tail.innerHTML = errorBox(error);
         if (auto) auto.checked = false;
         if (logTimer) {
           clearInterval(logTimer);
           logTimer = null;
         }
+      } finally {
+        if (request === revision) loading = false;
       }
     };
     const restartTimer = () => {
+      if (!view.isConnected) return;
       if (logTimer) {
         clearInterval(logTimer);
         logTimer = null;
@@ -4845,79 +4953,89 @@
     const statusNode = view.querySelector("#settings-status");
     const toolAll = view.querySelector("#set-tools-all");
     const toolChecks = Array.from(view.querySelectorAll(".settings-tool"));
-    const syncToolAll = () => {
-      if (toolAll) toolAll.checked = toolChecks.every((box) => box.checked);
-    };
-    toolChecks.forEach((box) =>
-      box.addEventListener("change", () => {
-        if (box.checked === false && toolAll) toolAll.checked = false;
-        syncToolAll();
-      }),
-    );
-    toolAll?.addEventListener("change", () => {
-      toolChecks.forEach((box) => {
-        box.checked = toolAll.checked;
-      });
-    });
-
-    const save = async (event) => {
-      event.preventDefault();
-      statusNode.innerHTML = "";
+    const readWhitelist = toolAll ? bindToolWhitelist(toolAll, toolChecks, configuredTools) : null;
+    const saveButton = view.querySelector("#settings-save");
+    const readFields = () => {
       const number = (id, name) => {
         const value = Number(view.querySelector(id).value);
         if (!Number.isFinite(value)) throw new Error(`${name} 不是数字`);
         return value;
       };
+      return {
+        agent: {
+          provider: view.querySelector("#set-agent-provider").value,
+          baseUrl: view.querySelector("#set-agent-base").value.trim(),
+          model: view.querySelector("#set-agent-model").value.trim(),
+          temperature: number("#set-agent-temp", "temperature"),
+          maxTokens: number("#set-agent-max", "maxTokens"),
+        },
+        mqtt: {
+          brokerUrl: view.querySelector("#set-mqtt-url").value.trim(),
+          clientId: view.querySelector("#set-mqtt-client").value.trim(),
+          keepAliveSeconds: number("#set-mqtt-keepalive", "keepAliveSeconds"),
+          reconnectPeriodMs: number("#set-mqtt-reconnect", "reconnectPeriodMs"),
+          autoReconnect: view.querySelector("#set-mqtt-auto").checked,
+          cleanStart: view.querySelector("#set-mqtt-clean").checked,
+          username: view.querySelector("#set-mqtt-user").value.trim(),
+        },
+        voice: {
+          enabled: view.querySelector("#set-voice-enabled").checked,
+          provider: view.querySelector("#set-voice-provider").value,
+          asrSampleRate: number("#set-voice-rate", "asrSampleRate"),
+        },
+      };
+    };
+    let initial = readFields();
+    let initialWhitelist = readWhitelist?.();
+    const save = async (event) => {
+      event.preventDefault();
+      if (saveButton.disabled) return;
+      statusNode.innerHTML = "";
+      saveButton.disabled = true;
       try {
-        const patch = {
-          models: {
-            agent: {
-              provider: view.querySelector("#set-agent-provider").value,
-              baseUrl: view.querySelector("#set-agent-base").value.trim(),
-              model: view.querySelector("#set-agent-model").value.trim(),
-              temperature: number("#set-agent-temp", "temperature"),
-              maxTokens: number("#set-agent-max", "maxTokens"),
-            },
-          },
-          mqtt: {
-            brokerUrl: view.querySelector("#set-mqtt-url").value.trim(),
-            clientId: view.querySelector("#set-mqtt-client").value.trim(),
-            keepAliveSeconds: number("#set-mqtt-keepalive", "keepAliveSeconds"),
-            reconnectPeriodMs: number("#set-mqtt-reconnect", "reconnectPeriodMs"),
-            autoReconnect: view.querySelector("#set-mqtt-auto").checked,
-            cleanStart: view.querySelector("#set-mqtt-clean").checked,
-            username: view.querySelector("#set-mqtt-user").value.trim(),
-          },
-          voice: {
-            enabled: view.querySelector("#set-voice-enabled").checked,
-            provider: view.querySelector("#set-voice-provider").value,
-            asrSampleRate: number("#set-voice-rate", "asrSampleRate"),
-          },
-        };
+        const fields = readFields();
+        const changed = (section) => Object.fromEntries(
+          Object.entries(fields[section]).filter(([key, value]) => value !== initial[section][key]),
+        );
+        const patch = { models: { agent: changed("agent") }, mqtt: changed("mqtt"), voice: changed("voice") };
         const agentKey = view.querySelector("#set-agent-key").value.trim();
         if (agentKey) patch.models.agent.apiKey = agentKey;
         else if (view.querySelector("#set-agent-key-clear").checked) patch.models.agent.apiKey = null;
         const mqttPassword = view.querySelector("#set-mqtt-password").value;
         if (mqttPassword) patch.mqtt.password = mqttPassword;
         else if (view.querySelector("#set-mqtt-password-clear").checked) patch.mqtt.password = null;
-        if (tools.length > 0) {
-          const selected = toolChecks.filter((box) => box.checked).map((box) => box.value);
-          if (selected.length === 0) throw new Error("工具白名单不能全部取消；空白名单表示全部允许");
-          patch.permissions = { tools: selected.length === toolChecks.length ? [] : selected };
+        const selected = readWhitelist?.();
+        if (toolAll && JSON.stringify(selected) !== JSON.stringify(initialWhitelist)) {
+          if (!toolAll.checked && selected.length === 0) {
+            throw new Error("至少选择一个工具，或明确选择「全部允许」");
+          }
+          patch.permissions = { tools: selected };
+        }
+        if (![patch.models.agent, patch.mqtt, patch.voice, patch.permissions].some((section) =>
+          section && Object.keys(section).length > 0
+        )) {
+          statusNode.innerHTML = '<div class="notice">没有需要保存的改动。</div>';
+          return;
         }
         const result = await saveConfigPatch(patch);
+        initial = fields;
+        initialWhitelist = selected;
+        for (const selector of ["#set-agent-key", "#set-mqtt-password"]) view.querySelector(selector).value = "";
+        for (const selector of ["#set-agent-key-clear", "#set-mqtt-password-clear"]) view.querySelector(selector).checked = false;
         statusNode.innerHTML = restartRequiredNotice(result);
         toast("配置已保存", "success");
       } catch (error) {
         statusNode.innerHTML = errorBox(error);
         failToast(error);
+      } finally {
+        saveButton.disabled = false;
       }
     };
     view.querySelector("#settings-form").addEventListener("submit", save);
     view.querySelector("#settings-test").addEventListener("click", async () => {
       statusNode.innerHTML = '<div class="empty"><span class="spinner"></span> 正在探测 /api/health…</div>';
       try {
-        const health = await api("/health");
+        const health = await api("/health", { acceptDegradedHealth: true });
         const checks = health.checks || {};
         statusNode.innerHTML = `<div class="notice">健康状态 <strong>${esc(health.status)}</strong> · database ${checks.database?.ready ? "ready" : "down"} · mqtt ${checks.mqtt?.ready ? "connected" : "offline"} · uptime ${Math.round((health.uptimeMs || 0) / 1000)} s</div>`;
       } catch (error) {
@@ -4948,7 +5066,7 @@
         failure
           ? errorBox(failure)
           : agents.length
-            ? `<table><thead><tr><th>ID</th><th>名称</th><th>端点</th><th>最近状态</th><th>操作</th></tr></thead><tbody>${agents
+            ? `<div class="table-scroll" tabindex="0" role="region" aria-label="协作 Agent"><table><thead><tr><th>ID</th><th>名称</th><th>端点</th><th>最近状态</th><th>操作</th></tr></thead><tbody>${agents
                 .map(
                   (agent) => `<tr>
                     <td class="mono">${esc(agent.id)}</td>
@@ -4961,7 +5079,7 @@
                     </td>
                   </tr>`,
                 )
-                .join("")}</tbody></table>`
+                .join("")}</tbody></table></div>`
             : empty("还没有登记协作 Agent。远端需要暴露 POST /a2a（JSON-RPC message/send）。"),
         { actions: `<button class="primary" id="a2a-add">新增 Agent</button>` },
       )}
@@ -4969,7 +5087,7 @@
         "最近任务",
         `${history.length} 条`,
         history.length
-          ? `<table><thead><tr><th>时间</th><th>方向</th><th>Agent</th><th>状态</th><th>请求</th><th>响应</th></tr></thead><tbody>${history
+          ? `<div class="table-scroll" tabindex="0" role="region" aria-label="协作任务历史"><table><thead><tr><th>时间</th><th>方向</th><th>Agent</th><th>状态</th><th>请求</th><th>响应</th></tr></thead><tbody>${history
               .map(
                 (task) => `<tr>
                   <td class="muted">${esc(fmtTime(task.createdAt))}</td>
@@ -4980,7 +5098,7 @@
                   <td class="truncate" title="${esc(task.responseText || task.errorText || "")}">${esc(String(task.responseText || task.errorText || "").slice(0, 80))}</td>
                 </tr>`,
               )
-              .join("")}</tbody></table>`
+              .join("")}</tbody></table></div>`
           : empty("还没有 A2A 任务。"),
       )}`;
 
@@ -5093,7 +5211,7 @@
   // ------------------------------------------------------------------ 关于
 
   async function renderAbout(view) {
-    const [version, health] = await Promise.all([api("/version"), api("/health")]);
+    const [version, health] = await Promise.all([api("/version"), api("/health", { acceptDegradedHealth: true })]);
     const checks = health.checks || {};
     view.innerHTML = `
       <div class="cards">
@@ -5105,7 +5223,7 @@
       ${panel(
         "运行态",
         "",
-        `<table><tbody>
+        `<table class="diagnostics-table"><tbody>
           <tr><th>home</th><td class="mono">${esc(version.home)}</td></tr>
           <tr><th>cloud</th><td class="mono">${esc(version.cloud)}</td></tr>
           <tr><th>iotPlatform</th><td class="mono">${esc(version.iotPlatform)}</td></tr>
@@ -5137,16 +5255,14 @@
       location.replace("/workspace/monitoring");
       return;
     }
-    try {
-      await loadProducts();
-    } catch (error) {
-      document.querySelector("#view").innerHTML = errorBox(error);
-      return;
-    }
-    const health = await api("/health").catch(() => null);
+    renderShell();
+    const [, health] = await Promise.allSettled([
+      loadProducts(),
+      api("/health", { acceptDegradedHealth: true }),
+    ]);
+    const ready = health.status === "fulfilled" && health.value?.status === "ok";
     const gatewayState = document.querySelector("#gateway-state");
     if (gatewayState) {
-      const ready = health?.status === "ok";
       gatewayState.className = `pill ${ready ? "ok" : "warn"}`;
       gatewayState.textContent = ready ? "网关就绪" : "降级运行";
     }

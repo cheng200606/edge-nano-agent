@@ -37,7 +37,7 @@
 - **M9 / LU-12 控制台** ✅ `web/` 零依赖单页（十个 workspace 路由：九页 + 设备页）：监控/设备/对话、创建产品、工具、工作流编辑与运行记录、定时、日志、设置、A2A 边界、关于；产品编辑/发布/版本、设备影子/标签/命令、手写 SVG 曲线、亮暗主题与 toast；静态托管（hash 资源 / `index` no-store / SPA 回退 / `web:embed` 内联进单文件 exe）；`console-auth`（HMAC-SHA256 `da_console_session`，12h，HttpOnly + SameSite=Lax，默认强制）；FR-27 五类提示词任务（tools=none + 临时会话）
 - **控制台对照指南第 10 章补齐** ✅ 工作流 SVG 画布（节点拖拽/增删、连线、节点 JSON 编辑、本地图校验、保存前 `/api/workflows/validate`）；设备事件 SSE（500ms 服务端轮询 + 120ms 前端批渲染 + 断线重连/降级 3s 轮询）；顶栏设备选择器（localStorage 持久化）；图表字段/时间窗；创建产品 `device.modeling` 流式生成 + `/api/products/validate`；日志 2s 自动刷新/复制；设置页可编辑（`PUT /api/config`，密钥不回显、写文件后重启生效）；工具页白名单开关（`permissions.tools`）。新增后端：`POST /api/products/validate`、`GET /api/products/:id/versions`、`POST /api/workflows/validate`、`GET /api/device-events/stream`、`PUT /api/config`（apiRoutes 35）
 - **LU-13 / FR-13、FR-16 计量与发布** ✅ `ai_usage_records`（第 25 张表）+ `0002` 迁移；`AiUsageService` 按 provider+model 记账/聚合/成本换算，TurnService 每回合结束记账（成功/失败/取消都记）；`GET /api/usage/summary`（别名 `/api/monitoring/ai-usage`）；release manifest（文件哈希/大小/构建时间/commit/HMAC-SHA256）+ `sign:release` / `verify:release`，`build` 末尾自动生成。⚠️ 签名可复验的前提是 `DEVICE_AGENT_RELEASE_KEY` 与构建时一致；未设置时清单标记 unsigned，`verify:release` 会按预期 exit 1。
-- **跳转式 SSO 端点（LU-12/FR-21 扩展）** ⚠️ `/api/auth/login-url` + `/api/auth/callback`：state 随机/一次性/10 分钟 TTL，默认未配置返回 501；**未做 IdP code exchange**，配置后回调只校验 `state` + `code` 非空就签发会话。仅作为课程端点骨架，不要当生产 SSO 用；控制台登录页仍走账号口令。
+- **跳转式 SSO 端点（LU-12/FR-21 扩展）** ⚠️ /api/auth/login-url 和 /api/auth/callback 保留路由。真实 IdP 交换和身份校验尚未实现，两条路由均返回 501，控制台继续使用账号口令。
 - **控制台登录失败限流** ✅ `standalone/login-rate-limit.ts`：按 `username|clientIp` 滑动窗口，默认 5 次/60 秒；命中返回 429 `LOGIN_RATE_LIMITED` + `Retry-After`；成功登录清零；`DEVICE_AGENT_CONSOLE_LOGIN_MAX_ATTEMPTS` / `DEVICE_AGENT_CONSOLE_LOGIN_WINDOW_MS` 可覆盖。动态扩展注册表也已接入 `createAgentTools()` 装配（默认空注册表，工具目录不变）。
 
 - **A2A 协作** ✅ `a2a_agents` / `a2a_tasks`（第 28、29 张表）+ `0005_a2a` 迁移；`A2AService` 支持 Agent 注册、出站 JSON-RPC `message/send`、入站 `/.well-known/agent-card.json` + `POST /a2a`（Bearer token）、任务落库；控制台 A2A 页可增删 Agent、发消息、看任务历史；`a2a_delegate` 工具在登记并启用协作 Agent 后装配；`bun run a2a:peer` 可起第二个本地 Agent 对端。
@@ -52,7 +52,7 @@
 - 课程交付物：`docs/多场景用电安全与限电自治-边缘计算课程报告.pdf`（已更新到 567 测试）、`docs/多场景用电安全与限电自治-八分钟答辩.pptx`（8 页，无测试数字）、`docs/多场景用电安全与限电自治-八分钟答辩与复演.md` 等已改为新主题名；当前代码为 567 pass / 29 表 / 6 迁移
 
 尚未完成（如实记录）：
-- **SSO 的真实身份校验**：`/api/auth/callback` 未做 IdP code exchange / JWT 验签；配置 issuer/clientId 后只校验 state + 任意非空 code，默认关闭。接真实 IdP 前不能当认证用。
+- **SSO 的真实身份校验**：真实 IdP 的 code exchange 与令牌验证待实现。仅配置 issuer / clientId 仍返回 501。
 - **A2A 已实现，IM / 语音仍未实现**：A2A 提供 `/.well-known/agent-card.json`、`POST /a2a`（Bearer token）、`/api/a2a/agents|tasks`、控制台 A2A 页与 `a2a_delegate`；IM / 语音通道仍按设计边界不交付。
 - **`bash tests/e2e.sh` 的 SDK 段**：python + C 段依赖工具链，缺工具链时自动 SKIP（8b53213），不再中断；要实测两种客户端需装工具链。
 - `/api/tool-catalog` 只列真实装配的工具：无协作 Agent 时 19 个，登记并启用 A2A Agent 后 20 个（含 `a2a_delegate`），不是描述符表全量（刻意如此：目录必须与实际可用性一致）。
@@ -125,7 +125,7 @@
   新增或删除工具时**必须同时**改这两处；`contract.test.ts` 已有双向断言（缺登记 / 留幽灵都会红）。
 - **PowerShell 读 UTF-8 文件必须显式 `-Encoding utf8`**，否则默认按 ANSI 解码，看到的乱码是假象而非文件损坏
 - **release manifest 的签名密钥不落库**：`DEVICE_AGENT_RELEASE_KEY` 只在构建/验证环境里；换机器必须导出同一把，否则 `verify:release` 会 exit 1。不要把密钥写进仓库或 `config.json`
-- **SSO 端点默认关闭，且未做 code exchange**：只配 `DEVICE_AGENT_SSO_ISSUER` / `CLIENT_ID` 就会接受“state + 任意非空 code”并签发 admin 会话；接真实 IdP 前不要开启
+- **SSO 端点返回 501**：配置 issuer / clientId 时错误码为 SSO_VERIFICATION_UNAVAILABLE。真实 IdP 集成仍待实现。
 
 ## Git 与协作
 - 远程 `origin` = github.com/cheng200606/edge-nano-agent，主分支 `main`，conventional commits 直接提交 main
