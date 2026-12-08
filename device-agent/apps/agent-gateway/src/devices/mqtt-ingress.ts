@@ -10,6 +10,7 @@
  *   - 任何一条坏报文都不能让链路挂掉：解析失败记 validation_error 事件后返回
  */
 import {
+  type DeviceEventData,
   eventTopic,
   parseCommandResponsePayload,
   parseDeviceEventPayload,
@@ -25,6 +26,12 @@ import type { MqttLink } from "./mqtt-link";
 export interface IngressDeps {
   service: DeviceService;
   logger: Logger;
+  onTelemetry?: (productId: string, deviceId: string, values: Record<string, unknown>) => void;
+  evaluateDeviceEvent?: (
+    productId: string,
+    deviceId: string,
+    event: DeviceEventData,
+  ) => DeviceEventData;
   /** 收到命令回执时回调，由 CommandDispatcher 处理 */
   onCommandResponse?: (data: {
     productId: string;
@@ -80,6 +87,7 @@ export function handleTelemetryMessage(
     return { handled: false, code: parsed.error.code, message: parsed.error.message };
   }
 
+  deps.onTelemetry?.(ids.productId, ids.deviceId, parsed.data.values);
   const reg = ensureDevice(deps, ids.productId, ids.deviceId);
   if (reg) return reg;
 
@@ -120,12 +128,13 @@ export function handleDeviceEventMessage(
   const reg = ensureDevice(deps, ids.productId, ids.deviceId);
   if (reg) return reg;
 
+  const event = deps.evaluateDeviceEvent?.(ids.productId, ids.deviceId, parsed.data) ?? parsed.data;
   deps.service.logEvent({
     productId: ids.productId,
     deviceId: ids.deviceId,
     type: "device_event",
-    summary: parsed.data.eventName,
-    detail: { eventType: parsed.data.eventType, payload: parsed.data.payload },
+    summary: event.eventName,
+    detail: { eventType: event.eventType, payload: event.payload },
     source: "mqtt",
   });
   return { handled: true };

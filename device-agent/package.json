@@ -35,6 +35,16 @@
     "verify:release": "bun scripts/verify-release.ts",
     "verify:real-model": "bun scripts/verify-real-model.ts",
     "demo": "bun scripts/demo.ts",
+    "socket": "bun scripts/socket.ts",
+    "demo:power": "bun scripts/dorm-power.ts --appliances",
+    "verify:power": "bun scripts/dorm-power.ts --appliances --verify",
+    "compare:power": "bun scripts/compare-power.ts",
+    "power:edge": "bun scripts/dorm-power.ts --edge-only",
+    "power:device": "bun scripts/power-device.ts",
+    "power:cloud": "bun scripts/power-cloud.ts",
+    "verify:power-cloud": "bun scripts/verify-power-cloud.ts",
+    "demo:dorm-power": "bun scripts/dorm-power.ts",
+    "verify:dorm-power": "bun scripts/dorm-power.ts --verify",
     "verify:merge": "bun scripts/merge-probe.ts"
   },
   "devDependencies": {

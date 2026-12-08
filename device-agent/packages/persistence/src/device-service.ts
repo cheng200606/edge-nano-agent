@@ -11,7 +11,7 @@
  *   a) registerDevice 幂等     b) 事件分页用 id 游标而非 offset
  *   c) 状态更新必须带 last_seen  d) deleteProduct 事务级联
  */
-import { and, asc, desc, eq, gt, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt, lte, sql } from "drizzle-orm";
 
 import type { DatabaseHandle } from "./db/client";
 import { deviceCommands } from "./db/schema-commands";
@@ -333,6 +333,20 @@ export class DeviceService {
       .run();
   }
 
+  markStaleDevicesOffline(productId: string, cutoff: number): void {
+    this.db
+      .update(devices)
+      .set({ status: "offline", updatedAt: nowMs() })
+      .where(
+        and(
+          eq(devices.productId, productId),
+          eq(devices.status, "online"),
+          lt(devices.lastSeenAt, cutoff),
+        ),
+      )
+      .run();
+  }
+
   updateDesiredState(productId: string, deviceId: string, state: unknown): void {
     this.db
       .update(devices)
@@ -393,6 +407,26 @@ export class DeviceService {
       .orderBy(desc(deviceEvents.id))
       .limit(limit)
       .all();
+  }
+
+  getLatestNamedDeviceEvent(
+    productId: string,
+    deviceId: string,
+    names: string[],
+  ): DeviceEventRow | undefined {
+    return this.db
+      .select()
+      .from(deviceEvents)
+      .where(
+        and(
+          eq(deviceEvents.productId, productId),
+          eq(deviceEvents.deviceId, deviceId),
+          eq(deviceEvents.type, "device_event"),
+          inArray(deviceEvents.summary, names),
+        ),
+      )
+      .orderBy(desc(deviceEvents.id))
+      .get();
   }
 
   /**
@@ -604,7 +638,7 @@ export class DeviceService {
       this.db
         .update(deviceCommands)
         .set({ status: "timeout", completedAt: now })
-        .where(and(eq(deviceCommands.status, "pending"), lt(deviceCommands.deadlineAt, now)))
+        .where(and(eq(deviceCommands.status, "pending"), lte(deviceCommands.deadlineAt, now)))
         .run(),
     );
     return Number(result.changes ?? 0);

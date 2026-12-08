@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -205,7 +206,18 @@ try {
     await assert.rejects(
       fetch(new URL("/livez", gw.server.url), { signal: AbortSignal.timeout(1000) }),
     );
-    process.stdout.write("PASS timed shutdown stops new traffic and does not run queued turns\n");
+    const db = new Database(join(home, "device_agent.sqlite"), { readonly: true });
+    try {
+      const usage = db
+        .query("SELECT status FROM ai_usage_records WHERE session_id = ?")
+        .all(sessionId);
+      assert.deepEqual(usage, [{ status: "cancelled" }]);
+    } finally {
+      db.close();
+    }
+    process.stdout.write(
+      "PASS timed shutdown records one cancelled turn and does not run queued turns\n",
+    );
   } finally {
     await gw.stop();
   }

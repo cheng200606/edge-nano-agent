@@ -77,6 +77,7 @@ export type TurnStatus = "completed" | "failed" | "cancelled";
 export interface TurnRequest {
   sessionId: string;
   message: string;
+  images?: import("@earendil-works/pi-ai").ImageContent[];
   /** 作用域：只读该产品的设备。不传表示"全部产品" */
   productId?: string;
   deviceId?: string;
@@ -203,7 +204,7 @@ export class TurnService {
   private readonly maxMessageChars: number;
   /** 同一 sessionId 的回合串行化：并发写同一个 jsonl 会交错 */
   private readonly tails = new Map<string, Promise<void>>();
-  private readonly activeAgents = new Set<Agent>();
+  private readonly activeAgents = new Map<Agent, () => void>();
   private closed = false;
   private disposed = false;
 
@@ -287,7 +288,7 @@ export class TurnService {
   dispose(): void {
     this.closed = true;
     this.disposed = true;
-    for (const agent of this.activeAgents) agent.abort();
+    for (const cancel of this.activeAgents.values()) cancel();
     this.activeAgents.clear();
     this.tails.clear();
   }
@@ -351,7 +352,7 @@ export class TurnService {
         systemPrompt,
         tools,
         messages: loaded.messages,
-        model: this.model,
+        model: request.images?.length ? { ...this.model, input: ["text", "image"] } : this.model,
         thinkingLevel: "off",
       },
       streamFn: this.streamFn,
@@ -366,11 +367,17 @@ export class TurnService {
 
     const collected: AgentMessage[] = [];
     let terminal: AssistantMessage | undefined;
+    let observedUsage: AgentReplyEvent["usage"];
+    let forcedCancellation = false;
 
     const unsubscribe = agent.subscribe((event) => {
       switch (event.type) {
         case "message_update": {
           const update = event.assistantMessageEvent;
+          if ("partial" in update) {
+            const partialUsage = toReplyUsage(update.partial.usage);
+            if (!observedUsage || partialUsage?.totalTokens) observedUsage = partialUsage;
+          }
           if (update.type === "text_delta" && update.delta.length > 0) {
             emit({ kind: "delta", text: update.delta });
           }
@@ -398,7 +405,11 @@ export class TurnService {
         }
         case "message_end": {
           // 只在消息完整结束时收集，绝不在 message_update 里写库
-          if (event.message.role === "assistant") terminal = event.message;
+          if (event.message.role === "assistant") {
+            terminal = event.message;
+            const finishedUsage = toReplyUsage(terminal.usage);
+            if (!observedUsage || finishedUsage?.totalTokens) observedUsage = finishedUsage;
+          }
           if (shouldPersist(event.message)) collected.push(event.message);
           break;
         }
@@ -407,7 +418,12 @@ export class TurnService {
       }
     });
 
-    this.activeAgents.add(agent);
+    this.activeAgents.set(agent, () => {
+      forcedCancellation = true;
+      // Persist the cancellation while the database is open. Only provider-reported counts are available at this point.
+      this.recordUsage(request.sessionId, "cancelled", observedUsage);
+      agent.abort();
+    });
     // 外部中止（客户端断开 / 网关关闭）必须真的中止 Agent 循环，
     // 否则 abort 信号只停在 HTTP 层，模型和工具都还在跑
     const onAbort = (): void => agent.abort();
@@ -415,7 +431,7 @@ export class TurnService {
 
     let runFailure: Error | undefined;
     try {
-      await agent.prompt(message);
+      await agent.prompt(message, request.images);
     } catch (error) {
       // Agent 内部已把模型错误编码成 stopReason；能冒到这里的是循环级异常
       runFailure = asError(error);
@@ -430,7 +446,11 @@ export class TurnService {
     let errorCode: string | undefined;
     let errorText: string | undefined;
 
-    if (runFailure) {
+    if (forcedCancellation) {
+      status = "cancelled";
+      errorCode = TURN_ERRORS.AGENT_ABORTED;
+      errorText = "Turn cancelled during gateway shutdown.";
+    } else if (runFailure) {
       status = "failed";
       errorCode = TURN_ERRORS.AGENT_RUN_FAILED;
       errorText = runFailure.message;
@@ -448,7 +468,7 @@ export class TurnService {
     const usage = toReplyUsage(terminal?.usage);
 
     // LU-13：回合结束记一笔 token 账。失败/取消也记——失败回合同样烧了 prompt token。
-    if (usage) this.recordUsage(request.sessionId, status, usage);
+    if (usage && !forcedCancellation) this.recordUsage(request.sessionId, status, usage);
 
     // 落盘放在回合结束后统一写；失败回合中已完成的消息同样要留下（历史必须真实）。
     // 提示词任务（ephemeral）是临时会话：既不读历史，也不写盘。
@@ -501,7 +521,7 @@ export class TurnService {
   private recordUsage(
     sessionId: string,
     status: TurnStatus,
-    usage: NonNullable<AgentReplyEvent["usage"]>,
+    usage: AgentReplyEvent["usage"],
   ): void {
     const recorder = this.usage;
     if (!recorder) return;
@@ -511,9 +531,9 @@ export class TurnService {
         provider: this.modelConfig.provider,
         model: this.model.id,
         status,
-        promptTokens: usage.promptTokens ?? 0,
-        completionTokens: usage.completionTokens ?? 0,
-        totalTokens: usage.totalTokens ?? 0,
+        promptTokens: usage?.promptTokens ?? 0,
+        completionTokens: usage?.completionTokens ?? 0,
+        totalTokens: usage?.totalTokens ?? 0,
       });
     } catch (error) {
       this.logger.error("ai usage record failed", {

@@ -31,11 +31,25 @@ import { createTimerAutomation } from "./automation/timers/wiring";
 import { createTurnWorkflowAgentRunner } from "./automation/workflow/agent-runner";
 import { createWorkflowEventBridge } from "./automation/workflow/event-bridge";
 import { CommandDispatcher } from "./devices/command-dispatcher";
+import { DeviceOnboarding } from "./devices/device-onboarding";
+import {
+  DORM_DEVICE,
+  DORM_PRODUCT,
+  DORM_SAMPLE_MS,
+  DORM_TELEMETRY_TIMEOUT_MS,
+  POWER_SCENES,
+} from "./devices/dorm-power";
 import { attachIngress } from "./devices/mqtt-ingress";
 import { MqttLink } from "./devices/mqtt-link";
+import { evaluatePowerEvent, readPowerAudit } from "./devices/power-edge";
+import { PowerIntelligence } from "./devices/power-intelligence";
+import { queryPowerKnowledge } from "./devices/power-knowledge";
+import { readPowerStrategy, type SavedStrategy } from "./devices/power-strategy";
 import { DeviceSimulator } from "./devices/simulator";
 import type { ApiDeps } from "./http-api/api-context";
 import { createChatHandler } from "./http-api/chat";
+import { createDeviceOnboardingHandler } from "./http-api/device-onboarding-api";
+import { createPowerIntelligenceHandler } from "./http-api/power-intelligence-api";
 import { createResourceHandler } from "./http-api/resources";
 import { createApiRouter } from "./http-api/routes";
 import { createWorkflowRuntime } from "./http-api/workflows-api";
@@ -54,6 +68,8 @@ export interface GatewayHandle {
   server: HttpServerHandle;
   service: DeviceService;
   mqtt: MqttLink;
+  powerCatalog: () => ReturnType<DeviceOnboarding["catalog"]>;
+  powerStrategy: (deviceId: string) => SavedStrategy | undefined;
   dispatcher: CommandDispatcher;
   /** Agent 单轮服务（M4） */
   turn: TurnService;
@@ -62,6 +78,7 @@ export interface GatewayHandle {
 }
 
 export interface GatewayOptions {
+  setDormDemand?: (watts: number, deviceId: string) => void;
   sourceDir?: string;
   home?: string;
   port?: number;
@@ -110,6 +127,7 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
   ]);
   const applied = ensureSchema(handle, migrationsFolder);
   const service = new DeviceService(handle);
+  const onboarding = new DeviceOnboarding(handle, service);
   // LU-13：AI 用量账本与 TurnService 共用同一个 SQLite 句柄（同事务域，不另开连接）
   const aiUsage = new AiUsageService(handle, loaded.config.aiCredits);
   log.info("database ready", { path: dbPath, appliedMigrations: applied.applied });
@@ -137,6 +155,23 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
     attachIngress(mqtt, {
       service,
       logger: createLogger("Ingress"),
+      onTelemetry: (productId, deviceId, values) => onboarding.observe(productId, deviceId, values),
+      evaluateDeviceEvent: (productId, deviceId, event) => {
+        onboarding.observePowerAnnouncement(productId, deviceId, event.eventName, event.payload);
+        if (
+          productId === DORM_PRODUCT &&
+          (event.eventName === "appliance_overload" || event.eventName === "protected_overload")
+        ) {
+          return evaluatePowerEvent(
+            productId,
+            deviceId,
+            event,
+            onboarding.catalog(),
+            readPowerStrategy(handle, deviceId),
+          );
+        }
+        return event;
+      },
       onCommandResponse: (resp) => dispatcher.handleResponse(resp),
     });
     mqtt.connect();
@@ -187,6 +222,11 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
     workspaceRoot: home,
     usage: aiUsage,
   });
+  const handleOnboarding = createDeviceOnboardingHandler(onboarding, turn);
+  const handlePowerIntelligence = createPowerIntelligenceHandler(
+    new PowerIntelligence(handle, service, () => onboarding.catalog()),
+    turn,
+  );
 
   // ---------------- 技能 / 工作流 / 定时（M5–M8） ----------------
   // 三者都依赖设备库与 Agent 回合，所以只能在 turn 之后构造；
@@ -273,7 +313,70 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
         // 例外：/api/products/validate 是新路由的字面量段，但既有 resources 的
         // /products/:productId 会先把它当成 productId=validate 并返回 405。
         // 这条路径既有实现没有对应能力，必须直接交给新路由表。
-        if (new URL(req.url).pathname === "/api/products/validate") {
+        const url = new URL(req.url);
+        if (url.pathname === "/api/device-onboarding") return handleOnboarding(req);
+        if (url.pathname === "/api/dorm-power/intelligence") return handlePowerIntelligence(req);
+        if (url.pathname === "/api/dorm-power/knowledge") {
+          if (req.method !== "GET") {
+            return new Response(null, { status: 405, headers: { Allow: "GET" } });
+          }
+          const knowledge = queryPowerKnowledge(
+            url.searchParams.get("device"),
+            url.searchParams.get("scene"),
+            onboarding.catalog(),
+          );
+          if (!knowledge.appliances.length || !knowledge.scenes.length) {
+            return Response.json({ code: "POWER_KNOWLEDGE_NOT_FOUND" }, { status: 404 });
+          }
+          return Response.json(knowledge);
+        }
+        if (url.pathname === "/api/dorm-power") {
+          const device = url.searchParams.get("deviceId") ?? DORM_DEVICE;
+          const scene = POWER_SCENES.find((item) => item.deviceId === device);
+          if (!scene) return Response.json({ code: "SCENE_UNKNOWN" }, { status: 404 });
+          if (req.method === "GET") {
+            const row = service.getDeviceInProduct(DORM_PRODUCT, device);
+            return Response.json(
+              {
+                scene,
+                overview: POWER_SCENES.map(({ deviceId, label }) => {
+                  const current = service.getDeviceInProduct(DORM_PRODUCT, deviceId);
+                  const values = current?.reportedState as { totalPowerW?: number } | undefined;
+                  return {
+                    deviceId,
+                    label,
+                    watts: values?.totalPowerW,
+                    status: current?.status ?? null,
+                    lastSeenAt: current?.lastSeenAt,
+                  };
+                }),
+                reported: row?.reportedState ?? null,
+                lastSeenAt: row?.lastSeenAt ?? null,
+                status: row?.status ?? null,
+                simulation: Boolean(opts.setDormDemand),
+                ...(row
+                  ? readPowerAudit(service, device, onboarding.catalog())
+                  : { commands: [], decision: null }),
+              },
+              { headers: { "cache-control": "no-store" } },
+            );
+          }
+          if (req.method !== "POST") {
+            return new Response(null, { status: 405, headers: { Allow: "GET, POST" } });
+          }
+          if (!opts.setDormDemand)
+            return Response.json({ code: "SIMULATION_DISABLED" }, { status: 409 });
+          if (req.headers.get("content-type")?.split(";")[0] !== "application/json") {
+            return Response.json({ code: "JSON_REQUIRED" }, { status: 415 });
+          }
+          const input = await req.json().catch(() => null);
+          if (!input || !scene.loads.includes(input.flexDemandW)) {
+            return Response.json({ code: "DORM_LOAD_INVALID" }, { status: 400 });
+          }
+          opts.setDormDemand(input.flexDemandW, device);
+          return Response.json({ flexDemandW: input.flexDemandW });
+        }
+        if (url.pathname === "/api/products/validate") {
           return api.handle(req);
         }
         const inherited = await resourceHandler(req);
@@ -296,6 +399,19 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
     service.dispose();
     throw error;
   }
+  const reconcilePowerDevices = () => {
+    try {
+      service.markStaleDevicesOffline(DORM_PRODUCT, Date.now() - DORM_TELEMETRY_TIMEOUT_MS);
+    } catch (error) {
+      log.error("power device status reconciliation failed", {
+        code: "POWER_STATUS_SWEEP_FAILED",
+        reason: String(error),
+      });
+    }
+  };
+  reconcilePowerDevices();
+  const powerStatusSweep = setInterval(reconcilePowerDevices, DORM_SAMPLE_MS);
+  powerStatusSweep.unref();
   log.info("Gateway ready", {
     url: server.url,
     mqtt: mqtt.isReady() ? "connected" : "connecting",
@@ -343,7 +459,10 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
     await step("closing workflow bridge", () => workflowBridge.stop());
     await step("stopping timer runner", () => timers.stop());
     await step("closing channels", () => mqtt.close());
-    await step("stopping timers", () => clearInterval(sweep));
+    await step("stopping timers", () => {
+      clearInterval(sweep);
+      clearInterval(powerStatusSweep);
+    });
     await step("closing db", () => service.dispose());
     if (errors.length) throw new AggregateError(errors, "GATEWAY_SHUTDOWN_FAILED");
     log.info("Gateway stopped");
@@ -355,6 +474,8 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
     server,
     service,
     mqtt,
+    powerCatalog: () => onboarding.catalog(),
+    powerStrategy: (deviceId) => readPowerStrategy(handle, deviceId),
     dispatcher,
     turn,
     simulator,

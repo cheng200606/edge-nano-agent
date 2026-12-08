@@ -361,8 +361,9 @@
   }
 
   function panel(title, sub, body, options = {}) {
+    const heading = options.heading === 3 ? "h3" : "h2";
     return `<section class="panel">
-      <div class="panel-head"><div class="panel-title"><h2>${esc(title)}</h2>${sub ? `<div class="sub"${options.subId ? ` id="${esc(options.subId)}"` : ""}>${esc(sub)}</div>` : ""}</div><div class="panel-actions">${options.actions || ""}</div></div>
+      <div class="panel-head"><div class="panel-title"><${heading}>${esc(title)}</${heading}>${sub ? `<div class="sub"${options.subId ? ` id="${esc(options.subId)}"` : ""}>${esc(sub)}</div>` : ""}</div><div class="panel-actions">${options.actions || ""}</div></div>
       <div class="panel-body${options.flush ? " flush" : ""}">${body}</div>
     </section>`;
   }
@@ -948,7 +949,7 @@
     select.innerHTML = devices
       .map(
         (device) =>
-          `<option value="${esc(device.id)}"${device.id === state.deviceId ? " selected" : ""}>${esc(device.id)}${device.status ? ` · ${esc(device.status)}` : ""}</option>`,
+          `<option value="${esc(device.id)}"${device.id === state.deviceId ? " selected" : ""}>${esc(device.id)}${device.status ? ` · ${esc(deviceStatusLabel(device.status))}` : ""}</option>`,
       )
       .join("");
   }
@@ -1056,8 +1057,320 @@
 
   // ------------------------------------------------------------------ 监控
 
+  const powerStatusLabels = { online: "在线", offline: "离线", error: "异常" };
+  const commandStatusLabels = { completed: "已执行", pending: "等待回执", failed: "执行失败", timeout: "回执超时" };
+
+  function deviceStatusLabel(status) {
+    return (state.productId === "dorm-power" && powerStatusLabels[status]) || status;
+  }
+
+  function updatePowerDeviceStatuses(view, rows) {
+    const updates = new Map(rows.filter((row) => row.status).map((row) => [row.deviceId ?? row.id, row]));
+    let changed = false;
+    for (const device of state.devices) {
+      const row = updates.get(device.id);
+      if (!row) continue;
+      changed ||= device.status !== row.status;
+      device.status = row.status;
+      device.lastSeenAt = row.lastSeenAt;
+    }
+    if (changed) renderDeviceSelect();
+    for (const cell of view.querySelectorAll("[data-power-device-status]")) {
+      const row = updates.get(cell.dataset.powerDeviceStatus);
+      if (!row) continue;
+      cell.textContent = deviceStatusLabel(row.status);
+      cell.classList.toggle("ok", row.status === "online");
+      cell.classList.toggle("warn", row.status !== "online");
+      const lastSeen = cell.closest("tr").querySelector("[data-power-last-seen]");
+      lastSeen.textContent = lastSeen.dataset.powerLastSeen === "relative" ? fmtAgo(row.lastSeenAt) : fmtTime(row.lastSeenAt);
+    }
+    const online = state.devices.filter((device) => device.status === "online").length;
+    const offline = state.devices.length - online;
+    const onlineBox = view.querySelector('[data-power-count="online"]');
+    const offlineBox = view.querySelector('[data-power-count="offline"]');
+    if (onlineBox) onlineBox.textContent = online;
+    if (offlineBox) {
+      offlineBox.textContent = offline;
+      offlineBox.closest(".pill").classList.toggle("warn", offline > 0);
+    }
+  }
+
+  function renderPowerAudit(target, decision) {
+    const plan = decision?.reasoning;
+    if (!plan) {
+      if (target.innerHTML) target.replaceChildren();
+      target.powerAuditMarkup = null;
+      return;
+    }
+    const label = (entry) => decision.applianceLabels?.[entry.model] || entry.model;
+    const targets = new Set(plan.targets || []);
+    const selected = (plan.candidates || []).filter((entry) => targets.has(entry.key));
+    const protectedLoads = (plan.protected || []).map((entry) => `${label(entry)} #${entry.key}`);
+    const choices = (plan.candidates || []).map((entry) => `<li>${esc(label(entry))} #${esc(entry.key)} · ${esc(entry.watts)} W · ${targets.has(entry.key) ? "选中" : "未选中"}</li>`);
+    const receipt = decision.command;
+    const audit = decision.verification;
+    const auditLabels = { verified: "遥测复核通过", mismatch: "遥测与预计不符", interrupted: "复核期间负载发生变化" };
+    const resolution = plan.outcome === "manual"
+      ? "可切除功率不足，请人工处置"
+      : `预计从 ${plan.total} W 降至 ${plan.projected} W，恢复预算 ${plan.budget} W`;
+    const markup = `
+      <h3>最近一次处置</h3>
+      <p class="power-resolution">${esc(resolution)}</p>
+      <dl class="power-audit">
+        <dt>处置编号</dt><dd class="mono">${esc(decision.episodeId)}</dd>
+        <dt>知识版本</dt><dd>${esc(plan.knowledgeVersion)}</dd>
+        <dt>选中负载</dt><dd>${esc(selected.map((entry) => `${label(entry)} #${entry.key}`).join("、") || "无")}</dd>
+        <dt>保障负载</dt><dd>${esc(protectedLoads.join("、") || "无")}</dd>
+        <dt>命令编号</dt><dd class="mono">${esc(receipt?.id || "—")}</dd>
+        <dt>设备回执</dt><dd>${esc(receipt ? commandStatusLabels[receipt.status] || receipt.status : plan.outcome === "manual" ? "未下发" : "等待下发")}${receipt?.errorCode ? ` · ${esc(receipt.errorCode)}` : ""}</dd>
+        <dt>遥测复核</dt><dd>${audit ? `${esc(auditLabels[audit.status] || audit.status)} · ${esc(audit.observed)} W · ${esc(fmtTime(audit.sampledAt))}` : receipt?.status === "completed" ? "等待遥测复核" : "暂无复核结果"}</dd>
+      </dl>
+      <details>
+        <summary>候选负载与知识条目</summary>
+        <p>在满足恢复预算的组合中，依次比较较高优先级设备停用数、总停用数和超额释放功率。</p>
+        ${choices.length ? `<ul>${choices.join("")}</ul>` : "<p>无可切除候选负载</p>"}
+        <p>${esc((plan.explanation?.knowledgeIds || []).join("、"))}</p>
+      </details>`;
+    if (target.powerAuditMarkup !== markup) {
+      const wasOpen = target.querySelector("details")?.open ?? false;
+      target.innerHTML = markup;
+      target.querySelector("details").open = wasOpen;
+      target.powerAuditMarkup = markup;
+    }
+  }
+
+  function mountDormPanel(host) {
+    const deviceId = state.deviceId || "dorm-301";
+    const endpoint = "/dorm-power?deviceId=" + encodeURIComponent(deviceId);
+    let profile, bank;
+    let stale = true;
+    const setText = (selector, text) => {
+      const element = host.querySelector(selector);
+      if (element.textContent !== text) element.textContent = text;
+    };
+    function capacity() {
+      const watts = Number(host.querySelector("[data-rating]").value);
+      if (stale || !bank) {
+        setText("[data-count]", "等待新遥测，暂不估算");
+        setText("[data-reserve]", "—");
+        setText("[data-slots]", "—");
+      } else {
+        setText("[data-count]", Number.isInteger(watts) && watts > 0 ? `可再接入 ${Math.min(bank.freeSlots, Math.floor(bank.available / watts))} 台` : "请输入正整数瓦数");
+        setText("[data-reserve]", `${bank.available} W`);
+        setText("[data-slots]", `${bank.freeSlots} 个`);
+      }
+    }
+
+    host.querySelector("[data-rating]").addEventListener("input", capacity);
+    host.querySelector(".power-nav").addEventListener("click", (event) => {
+      const link = event.target.closest("a");
+      if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const section = host.querySelector(link.hash);
+      if (!section) return;
+      event.preventDefault();
+      section.focus({ preventScroll: true });
+      section.scrollIntoView();
+    });
+    function showHealth(label, tone) {
+      const health = host.querySelector("[data-health]");
+      setText("[data-health]", label);
+      health.dataset.tone = tone;
+    }
+    async function refresh() {
+      if (!host.isConnected) return;
+      try {
+        const data = await api(endpoint);
+        if (!host.isConnected) return;
+        updatePowerDeviceStatuses(host.closest("#view"), data.overview);
+        if (!profile) {
+          profile = data.scene;
+          setText("[data-scene]", profile.label + " · " + deviceId);
+          setText("[data-policy]", "预警 " + profile.warning + " W · " + (profile.limit < profile.severe ? "降功率 " + profile.limit + " W · " : "") + "切除附加负载 " + profile.severe + " W · 连续 3 次采样");
+          host.querySelector("[data-presets]").innerHTML = profile.loads.map(w => `<button class="ghost" data-watts="${Number(w)}">${Number(w)} W</button>`).join(" ");
+        }
+        const scenes = host.querySelector(".power-scenes");
+        if (!scenes.children.length) {
+          scenes.innerHTML = data.overview.map(item => `<button data-scene-id="${esc(item.deviceId)}" aria-pressed="${item.deviceId === deviceId}">${esc(item.label)} <b></b></button>`).join("");
+        }
+        Array.from(scenes.children).forEach((button,i) => {
+          const item = data.overview[i];
+          button.querySelector("b").textContent = item.status === "online" && Number.isFinite(item.watts) ? item.watts + " W" : deviceStatusLabel(item.status) || "等待遥测";
+        });
+        const r = data.reported || {};
+        stale = data.status !== "online";
+        const staleLabel = data.status === "offline" ? "设备离线 · 遥测已过期" : deviceStatusLabel(data.status) || "等待新遥测";
+        bank = r.inventory;
+        const { totalPowerW } = bank || r;
+        if (stale) showHealth(staleLabel, "stale");
+        else if (totalPowerW >= (bank || profile).limit) showHealth(bank ? "超限处置" : "功率超限", "danger");
+        else if (totalPowerW >= (bank || profile).warning) showHealth("功率预警", "warn");
+        else if (bank) showHealth("正常用电", "ok");
+        else if (r.capped || !r.flexEnabled) showHealth(r.capped ? "自动限功率中" : "附加支路已关闭", "warn");
+        else showHealth("正常供电", "ok");
+        const totalLabel = stale ? "最近上报功率" : "总功率";
+        const protectedW = bank?.units.filter((unit) => unit.priority < 2).reduce((sum, unit) => sum + unit.watts, 0);
+        const metrics = bank
+          ? [[totalLabel, totalPowerW], ["优先保障", protectedW], ["可调负载", totalPowerW - protectedW]]
+          : [[totalLabel, totalPowerW], ["基础支路", r.basePowerW], ["附加支路", r.flexPowerW]];
+        host.querySelectorAll(".dorm-meters > div").forEach((meter, index) => {
+          const [label, watts] = metrics[index];
+          meter.querySelector("dt").textContent = label;
+          meter.querySelector("b").textContent = Number.isFinite(watts) ? watts : "—";
+        });
+        host.querySelector("[data-application]").hidden = !bank;
+        host.querySelector("[data-inventory]").hidden = !bank;
+        host.querySelector("[data-capacity]").hidden = Boolean(bank) && !stale;
+        if (bank) {
+          setText("[data-scene]", `${profile.label} · ${deviceId}${bank.scene === profile.label ? "" : ` · 当前方案 ${bank.scene}`}`);
+          setText("[data-policy]", "预警 "+bank.warning+" W · 超限 "+bank.limit+" W · 连续 3 次采样自动处置");
+          const evidence = bank.evidence.length ? `识别依据为${bank.evidence.join("、")}。` : "暂无特征设备。";
+          setText("[data-recognition]", evidence + (bank.ambiguous ? "证据不足或混合，使用保守预算。" : "已应用对应场景预算。"));
+          setText("[data-budget]", `${bank.budget} W`);
+          setText("[data-single]", `${bank.maxSingleW} W`);
+          host.querySelector("[data-rating]").disabled = stale;
+          capacity();
+          const suggested=bank.recommendations.filter(m=>m.count>0).map(m=>m.label+" × "+m.count);
+          setText("[data-advice]",stale?"等候新遥测，接入建议待确认":bank.totalPowerW>=bank.limit?(bank.targets.length?"拟停用 "+bank.units.filter(u=>bank.targets.includes(u.key)).map(u=>u.label+" #"+u.key).join("、")+"，预计剩余 "+bank.projected+" W":"仅余保障负载，请人工调度"):suggested.length?"单选一种设备时可新增："+suggested.join(" / "):"建议暂缓新增负载");
+          const rows=bank.units.map(u=>`<tr><td>${esc(u.label)} #${esc(u.key)}</td><td>${Number(u.watts)} / ${Number(u.rated)} W</td><td>${["基础保障","优先保障","可调","优先切除"][u.priority]}</td><td>${stale?"上次：":""}${u.on?(u.watts?"使用中":"空闲"):"已断电"}</td><td>${Number.isFinite(u.usedSeconds)?[Math.floor(u.usedSeconds/3600),Math.floor(u.usedSeconds/60)%60,u.usedSeconds%60].map(n=>String(n).padStart(2,"0")).join(":"):"—"}</td><td>${stale?"待遥测":esc(u.advice||"—")}</td></tr>`).join("");
+          if(host.querySelector("[data-units]").innerHTML!==rows) host.querySelector("[data-units]").innerHTML=rows;
+          setText("[data-admission]",bank.admission||"");
+          setText("[data-capacity]", "当前余量待新遥测确认");
+        } else {
+          setText("[data-capacity]", stale ? "等待新遥测确认接入容量" : "当前节点仅上报支路功率");
+        }
+        host.querySelector("[data-controls]").hidden = !data.simulation || Boolean(bank);
+        renderPowerAudit(host.querySelector("[data-audit]"), data.decision);
+        setText("[data-decision]", data.decision?.reasoning ? "" : bank?.decision || "");
+        host.querySelector("[data-audit-empty]").hidden = Boolean(data.decision?.reasoning || bank?.decision);
+        host.querySelector("[data-ledger]").innerHTML = data.commands.map(c => `<div class="dorm-entry"><time>${esc(new Date(c.sentAt).toLocaleTimeString())}</time><div>${c.command === "apply_appliance_plan" ? "按方案逐台断电" : c.command === "restore_flex_load" ? "恢复附加支路" : c.command === "cap_flex_load" ? "自动降低附加功率" : esc(c.command === "shed_flex_load" ? "自动停用附加支路" : c.command)} <code>${esc(c.id || "")}</code></div><strong class="pill ${c.status === "completed" ? "ok" : "warn"}">${esc(commandStatusLabels[c.status] || c.status)}</strong></div>`).join("") || '<p class="power-empty">暂无控制记录</p>';
+      } catch (error) {
+        stale = true;
+        host.querySelector("[data-rating]").disabled = true;
+        capacity();
+        host.querySelector("[data-capacity]").hidden = false;
+        setText("[data-capacity]", "当前余量待新遥测确认");
+        setText("[data-advice]", "刷新失败，接入建议待确认");
+        showHealth("遥测刷新失败", "stale");
+      }
+      if (host.isConnected) setTimeout(refresh, 1000);
+    }
+    host.addEventListener("click", async event => {
+      const button = event.target.closest("button[data-scene-id], button[data-watts], button[data-restore]");
+      if (!button || button.disabled) return;
+      if (button.dataset.sceneId) {
+        state.deviceId = button.dataset.sceneId;
+        localStorage.setItem(DEVICE_KEY, state.deviceId);
+        renderRoute();
+        return;
+      }
+      const controls = host.querySelectorAll(".power-scenes button, [data-controls] button");
+      controls.forEach(b => { b.disabled = true; });
+      try {
+        if (button.hasAttribute("data-restore")) {
+          const result = await api("/products/dorm-power/devices/" + encodeURIComponent(deviceId) + "/commands", { method: "POST", body: { id: "restore_flex_load", input: {}, timeoutMs: 5000 } });
+          const reason = result.error === "DORM_RESTORE_BLOCKED"
+            ? "预计恢复总功率需连续 3 次采样不超过 " + profile.recovery + " W"
+            : result.error || result.status;
+          setText("[data-result]", result.ok ? "设备已确认恢复供电" : "恢复未执行 · " + reason);
+        } else {
+          await api(endpoint, { method: "POST", body: { flexDemandW: Number(button.dataset.watts) } });
+          setText("[data-result]", "附加负载需求已设为 " + button.dataset.watts + " W");
+        }
+      } catch (error) { setText("[data-result]", error.message); }
+      finally { controls.forEach(b => { b.disabled = false; }); }
+    });
+    refresh();
+  }
+
+  function powerMonitoringMarkup({ online, offline, devicePanel, chartPanel, eventPanel, chatPanel, actionsHtml }) {
+    return `<div class="dorm-console" id="dorm-panel">
+      <section class="power-hero" id="power-overview" tabindex="-1" aria-labelledby="power-title">
+        <header class="power-hero-head">
+          <div><h2 id="power-title">多场景用电安全与限电自治</h2><p data-scene>等待监测节点</p></div>
+          <strong class="power-health" data-health data-tone="stale" role="status">等待遥测</strong>
+        </header>
+        <nav class="power-scenes" aria-label="选择用电场景"></nav>
+        <dl class="dorm-meters">
+          <div><dt>总功率</dt><dd><b>—</b> <small>W</small></dd></div>
+          <div><dt>优先保障</dt><dd><b>—</b> <small>W</small></dd></div>
+          <div><dt>可调负载</dt><dd><b>—</b> <small>W</small></dd></div>
+        </dl>
+        <p class="power-policy" data-policy></p>
+      </section>
+      <nav class="power-nav" aria-label="用电监控模块">
+        <a href="#power-overview">运行总览</a>
+        <a href="#power-admission">接入评估</a>
+        <a href="#power-audit">限电与审计</a>
+        <a href="#power-devices">设备与遥测</a>
+        <a href="#power-ops">事件与问答</a>
+      </nav>
+      <div class="power-workbench">
+        <section class="power-card" id="power-admission" tabindex="-1" aria-labelledby="power-admission-title">
+          <header class="power-section-head"><h2 id="power-admission-title">接入评估</h2></header>
+          <div class="power-card-body">
+            <p class="power-empty" data-capacity>等待新遥测确认接入容量</p>
+            <div data-application hidden>
+              <dl class="power-budget">
+                <div><dt>推荐预算</dt><dd data-budget>—</dd></div>
+                <div><dt>可用余量</dt><dd data-reserve>—</dd></div>
+                <div><dt>单台预算上限</dt><dd data-single>—</dd></div>
+                <div><dt>空余接口</dt><dd data-slots>—</dd></div>
+              </dl>
+              <div class="power-estimate">
+                <label>新设备额定功率（W）<input id="power-rating" data-rating type="number" min="1" step="1" value="100" disabled></label>
+                <output for="power-rating" data-count>等待新遥测，暂不估算</output>
+              </div>
+              <p class="power-advice" data-advice></p>
+              <p class="power-note" data-recognition></p>
+              <p class="power-note">余量按在用设备额定功率预留。</p>
+            </div>
+          </div>
+        </section>
+        <section class="power-card power-audit-card" id="power-audit" tabindex="-1" aria-labelledby="power-audit-title">
+          <header class="power-section-head"><h2 id="power-audit-title">限电与审计</h2></header>
+          <div class="power-card-body">
+            <div class="power-controls" data-controls hidden>
+              <div class="row"><span>模拟附加负载</span><span class="row" data-presets></span></div>
+              <button class="primary" data-restore>申请恢复供电</button>
+            </div>
+            <p class="power-note" aria-live="polite" data-result></p>
+            <div data-audit></div>
+            <p class="power-empty" data-audit-empty>暂无限电处置</p>
+            <p class="power-note" data-decision></p>
+            <div class="power-ledger"><h3>最近控制记录</h3><div data-ledger><p class="power-empty">等待控制记录</p></div></div>
+          </div>
+        </section>
+      </div>
+      <section class="power-group" id="power-devices" tabindex="-1" aria-labelledby="power-devices-title">
+        <header class="power-group-head">
+          <h2 id="power-devices-title">设备与遥测</h2>
+          <div class="power-node-counts" aria-label="监测节点统计">
+            <span class="pill ok">在线 <b data-power-count="online">${online}</b></span>
+            <span class="pill${offline > 0 ? " warn" : ""}">离线 <b data-power-count="offline">${offline}</b></span>
+          </div>
+        </header>
+        <section class="power-card" data-inventory hidden>
+          <header class="power-section-head">
+            <h3>已接入用电设备</h3><p class="power-note" data-admission></p>
+          </header>
+          <div class="power-table" tabindex="0" role="region" aria-label="已接入用电设备表格">
+            <table><thead><tr><th>设备</th><th>实时 / 额定</th><th>供电优先级</th><th>使用状态</th><th>累计使用时长</th><th>设备建议</th></tr></thead><tbody data-units></tbody></table>
+          </div>
+        </section>
+        ${devicePanel}
+        <div id="power-telemetry">${chartPanel}</div>
+      </section>
+      <section class="power-group" id="power-ops" tabindex="-1" aria-labelledby="power-ops-title">
+        <header class="power-group-head"><h2 id="power-ops-title">事件与问答</h2></header>
+        ${actionsHtml}
+        <div class="power-workbench">${eventPanel}${chatPanel}</div>
+      </section>
+    </div>`;
+  }
+
   async function renderMonitoring(view) {
-    const [products, devices] = await Promise.all([loadProducts(), loadDevices()]);
+    const products = await loadProducts();
+    const devices = await loadDevices();
     renderProductSelect();
     if (!state.productId) {
       view.innerHTML = panel(
@@ -1086,6 +1399,9 @@
     }
 
     const online = devices.filter((device) => device.status === "online").length;
+    const offline = devices.length - online;
+    const isPower = state.productId === "dorm-power";
+    const heading = isPower ? 3 : 2;
     const card = (kpi, label, tone = "") =>
       `<div class="card"><div class="kpi ${tone}">${esc(kpi)}</div><div class="label">${esc(label)}</div></div>`;
     const currentDevice = devices.find((device) => device.id === state.deviceId) || null;
@@ -1103,54 +1419,47 @@
                 return `<button type="button" class="ghost quick-action" data-action-id="${esc(action.id)}" title="${esc(title)}">${esc(label)}</button>`;
               })
               .join("")}</div>`,
-            { flush: true },
+            { flush: true, heading },
           );
 
-    view.innerHTML = `
-      <div class="cards">
-        ${card(products.length, "产品")}
-        ${card(devices.length, "设备")}
-        ${card(online, "在线", "ok")}
-        ${card(devices.length - online, "离线", devices.length - online > 0 ? "warn" : "")}
-      </div>
-      ${actionsHtml}
-      <div class="split">
-        <div class="stack">
-          ${panel(
-            "设备",
-            `${state.productId} · 点击「曲线」切换图表设备，点击「查看」读取设备详情`,
-            devices.length === 0
-              ? richEmpty(
-                  "该产品下还没有注册设备",
-                  "设备可被 MQTT 遥测自动注册，也可以在创建产品后用 REST / 控制台命令接入。",
-                )
-              : `<table><thead><tr><th>设备</th><th>状态</th><th>最近上报</th><th>遥测</th><th>操作</th></tr></thead><tbody>
+    const devicePanel = panel(
+      isPower ? "监测节点" : "设备",
+      isPower ? "查看节点状态、详情和历史曲线" : `${state.productId} · 点击「曲线」切换图表设备，点击「查看」读取设备详情`,
+      devices.length === 0
+        ? richEmpty(
+            "该产品下还没有注册设备",
+            "设备可被 MQTT 遥测自动注册，也可以在创建产品后用 REST / 控制台命令接入。",
+          )
+        : `${isPower ? '<div class="power-table" tabindex="0" role="region" aria-label="监测节点表格">' : ""}<table><thead><tr><th>设备</th><th>状态</th><th>最近上报</th><th>遥测</th><th>操作</th></tr></thead><tbody>
                   ${devices
                     .map(
                       (device) => `<tr>
                         <td class="mono">${esc(device.id)}</td>
-                        <td><span class="pill ${device.status === "online" ? "ok" : "warn"}">${esc(device.status)}</span></td>
-                        <td class="muted">${esc(fmtAgo(device.lastSeenAt))}</td>
+                        <td><span data-power-device-status="${esc(device.id)}" class="pill ${device.status === "online" ? "ok" : "warn"}">${esc(deviceStatusLabel(device.status))}</span></td>
+                        <td class="muted" data-power-last-seen="relative">${esc(fmtAgo(device.lastSeenAt))}</td>
                         <td class="mono muted">${esc(short(JSON.stringify(device.reportedState || {}), 60))}</td>
                         <td class="row table-actions"><button class="ghost" data-inspect="${esc(device.id)}">查看</button><button class="ghost" data-chart-device="${esc(device.id)}"${device.id === state.deviceId ? ' title="当前图表设备"' : ""}>曲线</button></td>
                       </tr>`,
                     )
                     .join("")}
-                </tbody></table>`,
-            { flush: true, actions: '<button class="ghost" id="refresh-monitor">刷新</button>' },
-          )}
-          ${panel(
-            "遥测趋势",
-            currentDevice ? `${currentDevice.id} · 最近 ${CHART_LIMIT} 条遥测 · 优先 temp` : "当前产品还没有设备",
-            `<div class="chart-host" id="telemetry-chart">${currentDevice ? '<div class="empty">加载中…</div>' : empty("没有设备可绘制")}</div>`,
-            { actions: '<label class="select-wrap"><span>字段</span><select id="chart-field"><option value="">自动</option></select></label><label class="select-wrap"><span>窗口</span><select id="chart-window"><option value="0">全部</option><option value="300000">5 分钟</option><option value="3600000">1 小时</option><option value="86400000">24 小时</option></select></label><button class="ghost" id="chart-refresh">刷新图表</button>', subId: "chart-sub" },
-          )}
-          ${panel("事件流", "SSE 实时（断线自动重连；不可用时降级 3 秒轮询）", '<div class="event-list" id="event-list">' + empty("加载中…") + "</div>", { flush: true })}
-        </div>
-        ${panel(
-          "对话",
-          "SSE：tool_start → tool_result → delta → done",
-          `<div class="chat">
+                </tbody></table>${isPower ? "</div>" : ""}`,
+      { flush: true, heading, actions: '<button class="ghost" id="refresh-monitor">刷新</button>' },
+    );
+    const chartPanel = panel(
+      "遥测趋势",
+      currentDevice ? `${currentDevice.id} · 最近 ${CHART_LIMIT} 条遥测` : "当前产品还没有设备",
+      `<div class="chart-host" id="telemetry-chart">${currentDevice ? '<div class="empty">加载中…</div>' : empty("没有设备可绘制")}</div>`,
+      {
+        heading,
+        subId: "chart-sub",
+        actions: '<label class="select-wrap"><span>字段</span><select id="chart-field"><option value="">自动</option></select></label><label class="select-wrap"><span>窗口</span><select id="chart-window"><option value="0">全部</option><option value="300000">5 分钟</option><option value="3600000">1 小时</option><option value="86400000">24 小时</option></select></label><button class="ghost" id="chart-refresh">刷新图表</button>',
+      },
+    );
+    const eventPanel = panel("事件流", isPower ? "所选节点的实时事件" : "SSE 实时（断线自动重连；不可用时降级 3 秒轮询）", '<div class="event-list" id="event-list">' + empty("加载中…") + "</div>", { flush: true, heading });
+    const chatPanel = panel(
+      isPower ? "AI 问答" : "对话",
+      isPower ? "查询当前产品的设备与运行信息" : "SSE：tool_start → tool_result → delta → done",
+      `<div class="chat">
             <div class="chat-log" id="chat-log"></div>
             <div class="chat-input">
               <select id="prompt-kind" title="提示词任务（FR-27，tools=none）">
@@ -1165,9 +1474,25 @@
               <button class="primary" id="chat-send">发送</button>
             </div>
           </div>`,
-        )}
-      </div>`;
+      { heading },
+    );
+    view.innerHTML = isPower
+      ? powerMonitoringMarkup({ online, offline, devicePanel, chartPanel, eventPanel, chatPanel, actionsHtml })
+      : `<div class="cards">
+          ${card(products.length, "产品")}
+          ${card(devices.length, "设备")}
+          ${card(online, "在线", "ok")}
+          ${card(offline, "离线", offline > 0 ? "warn" : "")}
+        </div>
+        ${actionsHtml}
+        <div class="split"><div class="stack">${devicePanel}${chartPanel}${eventPanel}</div>${chatPanel}</div>`;
 
+    const dorm = view.querySelector("#dorm-panel");
+    if (dorm) {
+      mountDormPanel(dorm);
+      document.querySelector("#page-title").textContent = "电序 · 实时监控";
+      document.querySelector("#page-sub").textContent = "多场景用电安全控制台";
+    }
     const refresh = async () => {
       await loadDevices();
       renderRoute();
@@ -1180,9 +1505,14 @@
       button.addEventListener("click", async () => {
         state.deviceId = button.dataset.chartDevice;
         if (state.deviceId) localStorage.setItem(DEVICE_KEY, state.deviceId);
+        if (isPower) {
+          await renderRoute();
+          view.querySelector("#power-telemetry")?.scrollIntoView();
+          return;
+        }
         renderDeviceSelect();
         const sub = view.querySelector("#chart-sub");
-        if (sub) sub.textContent = `${state.deviceId} · 最近 ${CHART_LIMIT} 条遥测 · 优先 temp`;
+        if (sub) sub.textContent = `${state.deviceId} · 最近 ${CHART_LIMIT} 条遥测`;
         await loadTelemetry(view, { silent: false });
         const events = view.querySelector("#event-list");
         if (events) events.innerHTML = empty("加载中…");
@@ -1567,7 +1897,7 @@
     const chosen =
       preferredField && available.includes(preferredField)
         ? preferredField
-        : available.includes("temp")
+        : available.includes("totalPowerW") ? "totalPowerW" : available.includes("temp")
           ? "temp"
           : (available[0] ?? null);
     let samples = rows
@@ -1856,8 +2186,8 @@
               .map(
                 (device) => `<tr>
                   <td class="mono">${esc(device.id)}</td>
-                  <td><span class="pill ${device.status === "online" ? "ok" : "warn"}">${esc(device.status)}</span></td>
-                  <td class="muted">${esc(fmtTime(device.lastSeenAt))}</td>
+                  <td><span data-power-device-status="${esc(device.id)}" class="pill ${device.status === "online" ? "ok" : "warn"}">${esc(deviceStatusLabel(device.status))}</span></td>
+                  <td class="muted" data-power-last-seen="absolute">${esc(fmtTime(device.lastSeenAt))}</td>
                   <td class="mono muted">${esc(short(JSON.stringify(device.desiredState || {}), 40))}</td>
                   <td class="row table-actions"><button class="ghost" data-inspect="${esc(device.id)}">详情</button><button class="ghost" data-desired="${esc(device.id)}">期望状态</button><button class="ghost" data-tags="${esc(device.id)}">标签</button></td>
                 </tr>`,
@@ -1902,6 +2232,19 @@
     const batchButton = view.querySelector("#batch-tags");
     if (batchButton) {
       batchButton.addEventListener("click", () => batchTagDevices(devices));
+      if (state.productId === "dorm-power") {
+        const refreshStatus = async () => {
+          if (!batchButton.isConnected) return;
+          try {
+            const data = await api("/products/dorm-power/devices");
+            if (batchButton.isConnected) updatePowerDeviceStatuses(view, data.devices || data.items || []);
+          } catch {
+            // Retain the last shown status until the next successful request.
+          }
+          if (batchButton.isConnected) setTimeout(refreshStatus, 1000);
+        };
+        setTimeout(refreshStatus, 1000);
+      }
     }
     view.querySelector("#product-edit").addEventListener("click", () => editProduct(product));
     view.querySelector("#product-publish").addEventListener("click", () => publishProduct(product));
@@ -2408,6 +2751,125 @@
       .join("")}</ul></div>`;
   }
 
+  function mountDeviceOnboarding(view) {
+    const host = view.querySelector("#onboarding");
+    const form = host.querySelector("form");
+    const picker = host.querySelector("#onboarding-device");
+    const summary = host.querySelector("#onboarding-summary");
+    const feedback = host.querySelector("[data-onboarding-feedback]");
+    let items = [];
+    const field = (name) => form.elements.namedItem(name);
+    function fill(item, draft = item?.draft) {
+      const power = draft?.power;
+      const editing = item?.status === "pending";
+      form.hidden = !item;
+      field("draftFields").disabled = !editing;
+      host.querySelector("[data-onboarding-actions]").hidden = !editing;
+      field("powerFields").hidden = !item?.modelId;
+      for (const name of ["notes", "photo"]) field(name).value = "";
+      field("name").value = draft?.name || "";
+      field("spec").value = JSON.stringify(draft?.deviceSpec || { name: item?.modelId || item?.productId || "", properties: {}, commands: {} }, null, 2);
+      for (const name of ["identity", "protocol", "rated"]) field(name).value = draft?.evidence[name] || "";
+      field("kind").value = power?.kind || "";
+      field("watts").value = power?.rated ?? "";
+      field("priority").value = power?.priority ?? "1";
+      field("protection").value = power?.protection || "essential";
+      field("marker").value = power?.marker || "";
+      field("shedding").checked = false;
+      for (const name of ["notes", "photo"]) field(name).closest("label").hidden = !editing;
+      field("generate").hidden = !editing;
+      field("status").value = ({ pending: "待审核", approved: "已批准", rejected: "已驳回" })[item?.status] || "";
+      summary.textContent = !item ? "等待新设备通过 MQTT 上报。" : Object.keys(item.observed).length
+        ? `最近发现 ${fmtTime(item.lastSeenAt)} · 上报 ${Object.entries(item.observed).map(([key, value]) => `${key}=${value}`).join("、")}`
+        : `最近发现 ${fmtTime(item.lastSeenAt)}`;
+    }
+    async function refresh(selected = picker.value) {
+      ({ items } = await api("/device-onboarding"));
+      picker.innerHTML = items.length ? items.map((item) => `<option value="${esc(item.id)}">${esc(item.modelId || item.productId)} · ${esc(item.deviceId)} · ${{ pending: "待审核", approved: "已批准", rejected: "已驳回" }[item.status]}</option>`).join("") : '<option value="">暂无接入记录</option>';
+      if (items.some((item) => item.id === selected)) picker.value = selected;
+      picker.disabled = !items.length;
+      fill(items.find((item) => item.id === picker.value));
+    }
+    function readDraft(item) {
+      return {
+        name: field("name").value,
+        deviceSpec: JSON.parse(field("spec").value),
+        evidence: Object.fromEntries(["identity", "protocol", "rated"].map((name) => [name, field(name).value])),
+        power: item.modelId && field("watts").value ? {
+          kind: field("kind").value,
+          rated: field("watts").valueAsNumber,
+          priority: Number(field("priority").value),
+          protection: field("protection").value,
+          marker: field("marker").value,
+        } : null,
+      };
+    }
+    function showError(error) {
+      const messages = {
+        ONBOARDING_EVIDENCE_REQUIRED: "请填写型号和协议的资料来源。",
+        ONBOARDING_RATING_EVIDENCE_REQUIRED: "用电设备发布前需要额定功率和对应资料来源。",
+        ONBOARDING_SHEDDING_APPROVAL_REQUIRED: "请确认已审核自动停用权限，或将设备设为保障供电。",
+        ONBOARDING_PRIORITY_MISMATCH: "保障供电应选择基础或优先保障，可自动停用应选择可调或优先切除。",
+        ONBOARDING_MODEL_JSON_REQUIRED: "模型没有返回接入草稿。可手填，或在设置中配置真实模型后重试。",
+        ONBOARDING_MODEL_FAILED: "模型调用失败，可手填后继续审核。",
+        ONBOARDING_SOURCE_REQUIRED: "请先粘贴资料或选择铭牌照片。",
+        ONBOARDING_MODEL_EXISTS: "该型号已由其他审核记录发布。",
+      };
+      const issues = error.issues?.map((issue) => `${issue.path} · ${issue.message}`).join("；");
+      feedback.textContent = issues || messages[error.code] || error.message;
+    }
+    picker.addEventListener("change", () => {
+      feedback.textContent = "";
+      fill(items.find((item) => item.id === picker.value));
+    });
+    view.querySelector("#onboarding-refresh").addEventListener("click", () => refresh().catch(showError));
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const item = items.find((entry) => entry.id === picker.value);
+      const action = event.submitter?.value;
+      if (item?.status !== "pending" || !action) return;
+      const buttons = [...form.querySelectorAll("button")];
+      for (const button of buttons) button.disabled = true;
+      picker.disabled = true;
+      feedback.textContent = action === "generate" ? "正在根据提供的资料生成草稿…" : "正在保存…";
+      try {
+        const body = { id: item.id, action };
+        if (action === "generate") {
+          body.notes = field("notes").value;
+          const photo = field("photo").files[0];
+          if (photo) {
+            if (!["image/jpeg", "image/png"].includes(photo.type) || photo.size > 2_097_152) throw new Error("请选择不超过 2 MB 的 JPG 或 PNG 照片。");
+            const encoded = await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result).split(",")[1]);
+              reader.onerror = () => reject(new Error("铭牌照片读取失败"));
+              reader.readAsDataURL(photo);
+            });
+            body.image = { mediaType: photo.type, data: encoded };
+          }
+        } else if (action !== "reject") {
+          body.draft = readDraft(item);
+          body.allowShedding = field("shedding").checked;
+        }
+        const result = await api("/device-onboarding", { method: "POST", body });
+        if (action === "generate" || action === "save") {
+          if (action === "save") item.draft = result.draft;
+          fill(item, result.draft);
+          feedback.textContent = action === "generate" ? "草稿已生成，请逐项核对后保存或批准。" : "草稿已保存，等待审核。";
+        } else {
+          await refresh(item.id);
+          feedback.textContent = action === "reject" ? "已驳回。" : item.modelId ? `已发布用电知识 ${result.knowledgeVersion}。` : "已创建产品并登记设备。";
+        }
+      } catch (error) {
+        showError(error);
+      } finally {
+        picker.disabled = !items.length;
+        for (const button of buttons) button.disabled = false;
+      }
+    });
+    refresh().catch(showError);
+  }
+
   async function renderCreate(view) {
     const sample = {
       name: "demo-sensor",
@@ -2418,6 +2880,47 @@
       },
     };
     view.innerHTML = panel(
+      "设备发现与接入审核",
+      "核对 MQTT 自动发现的设备，审核接入规格和用电知识",
+      `<div id="onboarding" class="stack">
+        <label class="field"><span>发现记录</span><select id="onboarding-device" disabled><option>加载中…</option></select></label>
+        <p id="onboarding-summary" class="muted"></p>
+        <form class="form" hidden>
+          <output name="status" class="muted"></output>
+          <label class="field"><span>设备资料，可粘贴说明书片段和来源</span><textarea name="notes" rows="3" maxlength="6000"></textarea></label>
+          <label class="field"><span>铭牌照片（可选，JPG 或 PNG）</span><input name="photo" type="file" accept="image/jpeg,image/png"></label>
+          <button class="ghost" type="submit" name="generate" value="generate">用 AI 生成接入草稿</button>
+          <fieldset name="draftFields" class="onboarding-fields form">
+            <legend>接入规格与证据</legend>
+            <label class="field"><span>设备或产品名称</span><input name="name" maxlength="120"></label>
+            <label class="field"><span>DeviceSpec（JSON）</span><textarea name="spec" rows="7" spellcheck="false"></textarea></label>
+            <div class="grid-2">
+              <label class="field"><span>型号来源</span><input name="identity" maxlength="1500"></label>
+              <label class="field"><span>上报与控制协议来源</span><input name="protocol" maxlength="1500"></label>
+            </div>
+            <fieldset name="powerFields" class="onboarding-fields form" hidden>
+              <legend>用电知识</legend>
+              <div class="grid-2">
+                <label class="field"><span>设备类别</span><input name="kind" maxlength="80"></label>
+                <label class="field"><span>额定功率（W）</span><input name="watts" type="number" min="1" max="100000" step="1"></label>
+                <label class="field"><span>额定功率来源</span><input name="rated" maxlength="1500"></label>
+                <label class="field"><span>供电优先级</span><select name="priority"><option value="0">基础保障</option><option value="1">优先保障</option><option value="2">可调</option><option value="3">优先切除</option></select></label>
+                <label class="field"><span>自动限电策略</span><select name="protection"><option value="essential">保障供电</option><option value="interruptible">可自动停用</option></select></label>
+                <label class="field"><span>场景识别标记</span><select name="marker"><option value="">通用设备</option><option value="dorm-301">301 宿舍</option><option value="classroom-201">201 教室</option><option value="charging-01">校园充电区</option></select></label>
+              </div>
+              <label><input type="checkbox" name="shedding"> 我已审核并确认该型号允许自动停用</label>
+            </fieldset>
+          </fieldset>
+          <div class="row" data-onboarding-actions>
+            <button class="ghost" type="submit" value="save">保存草稿</button>
+            <button class="primary" type="submit" value="approve">批准接入</button>
+            <button class="ghost" type="submit" value="reject" formnovalidate>驳回</button>
+          </div>
+        </form>
+        <p aria-live="polite" data-onboarding-feedback></p>
+      </div>`,
+      { actions: '<button class="ghost" type="button" id="onboarding-refresh">刷新发现记录</button>' },
+    ) + panel(
       "创建产品",
       "id 会进入 MQTT 主题，只允许字母、数字、下划线与连字符",
       `<form class="form" id="create-form">
@@ -2435,6 +2938,7 @@
         <div class="row"><button class="primary" type="submit">保存</button><button type="button" class="ghost" id="create-validate">校验 DeviceSpec</button><span class="muted">保存前会先做服务端校验；错误按字段路径列出</span></div>
       </form>`,
     );
+    mountDeviceOnboarding(view);
     const form = view.querySelector("#create-form");
     const specInput = view.querySelector("#create-spec");
     const issuesNode = view.querySelector("#create-issues");

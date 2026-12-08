@@ -42,9 +42,8 @@ afterAll(() => {
 });
 
 describe("建表", () => {
-  test("25 张业务表就绪", () => {
-    // 24 张指南核心表 + LU-13 的 ai_usage_records
-    expect(countUserTables(handle)).toBe(25);
+  test("27 张业务表就绪", () => {
+    expect(countUserTables(handle)).toBe(27);
   });
 
   test("checkHealth 只做 SELECT 1", () => {
@@ -259,17 +258,18 @@ describe("命令台账三态", () => {
     expect(done.errorCode).toBe("DEVICE_REJECTED");
   });
 
-  test("超时靠台账轮询置为 timeout，不是 setTimeout", () => {
-    svc.createCommand({
+  test("台账轮询在命令截止时刻将 pending 置为 timeout", () => {
+    const deadlineAt = Date.now() + 1_000;
+    const command = svc.createCommand({
       productId: "p1",
       deviceId: "dev-1",
       command: "stale",
-      deadlineAt: Date.now() - 1000,
+      deadlineAt,
     });
-    const n = svc.expireCommands();
-    expect(n).toBeGreaterThanOrEqual(1);
-    const stale = svc.listPendingCommands().find((c) => c.command === "stale");
-    expect(stale).toBeUndefined();
+    svc.expireCommands(deadlineAt - 1);
+    expect(svc.getCommand(command.id)?.status).toBe("pending");
+    svc.expireCommands(deadlineAt);
+    expect(svc.getCommand(command.id)?.status).toBe("timeout");
   });
 
   test("未知命令 id 报 COMMAND_NOT_FOUND", () => {
