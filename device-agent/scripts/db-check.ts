@@ -2,7 +2,7 @@
  * 建表与自检脚本：bun run db:check
  *
  * 在一个临时库里跑完迁移，打印表数量与关键 PRAGMA，
- * 用于验收「22 张表」这条硬指标（本项目实际 24 张）。
+ * 用于验收「22 张表」这条硬指标（本项目实际 29 张）。
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

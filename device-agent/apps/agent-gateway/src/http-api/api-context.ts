@@ -7,7 +7,7 @@
 import type { AiUsageService } from "@device-agent/persistence/ai-usage-service";
 import type { DeviceService } from "@device-agent/persistence/device-service";
 import type { DeviceAgentConfig } from "@device-agent/shared/device-agent-config";
-
+import type { A2AService } from "../a2a/service";
 import type { SkillCatalog } from "../agent/skills/index";
 import type { TimerManager } from "../automation/timers/timer-manager";
 import type { CommandDispatcher } from "../devices/command-dispatcher";
@@ -40,4 +40,9 @@ export interface ApiDeps {
    * `/api/usage/summary` 明确返回 501 `USAGE_METERING_UNAVAILABLE`。
    */
   usage?: AiUsageService;
+  /**
+   * A2A 协作服务。不传 = 路由明确 501 `A2A_UNAVAILABLE`，
+   * 而不是返回一个看起来能用、实际永远空的 Agent 列表。
+   */
+  a2a?: A2AService;
 }

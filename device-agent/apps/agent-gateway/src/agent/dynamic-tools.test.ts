@@ -17,7 +17,7 @@ import { ensureSchema } from "@device-agent/persistence/db/schema-lifecycle";
 import { DeviceService } from "@device-agent/persistence/device-service";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Type } from "@sinclair/typebox";
-
+import type { A2AToolService } from "../a2a/service";
 import { clearDynamicTools, registerDynamicTool } from "../tools/extensions/registry";
 import { configureLogging, createLogger } from "../utils/logger";
 import { createAgentTools, LIST_DEVICES_TOOL } from "./tools";
@@ -99,5 +99,24 @@ describe("动态扩展工具装配", () => {
     const after = toolNames();
     expect(after).not.toContain(demoTool.name);
     expect(new Set(after)).toEqual(new Set(baseline));
+  });
+
+  test("配置协作 Agent 后装配 a2a_delegate", () => {
+    const a2a = {
+      listAgents: () => [{ id: "peer", name: "Peer", enabled: true }],
+      sendMessage: async () => ({
+        id: "task-1",
+        direction: "outbound",
+        agentId: "peer",
+        contextId: "ctx",
+        state: "completed",
+        requestText: "hi",
+        responseText: "hello",
+        createdAt: 0,
+        updatedAt: 0,
+      }),
+    } as unknown as A2AToolService;
+    const names = createAgentTools({ service, logger, a2a }).map((tool) => tool.name);
+    expect(names).toContain("a2a_delegate");
   });
 });

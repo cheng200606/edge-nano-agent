@@ -595,14 +595,23 @@ async function main(): Promise<void> {
       if (inventoryMode) {
         if (edgeOnly) print("在另一个项目终端运行 bun run power:device。");
         print("运行 bun run socket dorm-301 plug heater 模拟插入加热器。输入 quit 退出。");
-        const lines = createInterface({ input: process.stdin, terminal: false });
-        process.once("SIGINT", () => lines.close());
-        process.once("SIGTERM", () => lines.close());
-        for await (const line of lines)
-          if (line.trim() === "quit") {
-            lines.close();
-            break;
-          }
+        if (process.stdin.isTTY) {
+          const lines = createInterface({ input: process.stdin, terminal: false });
+          process.once("SIGINT", () => lines.close());
+          process.once("SIGTERM", () => lines.close());
+          for await (const line of lines)
+            if (line.trim() === "quit") {
+              lines.close();
+              break;
+            }
+        } else {
+          // 后台/CI 里 stdin 直接 EOF：不能立刻退出，否则演示刚启动就关掉。
+          // 交互终端走上面的 readline；非 TTY 只等信号，保证能用进程守护方式启动。
+          await new Promise<void>((resolve) => {
+            process.once("SIGINT", resolve);
+            process.once("SIGTERM", resolve);
+          });
+        }
       } else await interact(gw, sim, api);
     }
   } finally {

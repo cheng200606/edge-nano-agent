@@ -17,7 +17,7 @@
 | TypeScript | 5.6.3 | 锁定版本，`bun run typecheck` 用 |
 | Biome | 2.x | 格式化 + lint + import 排序的唯一真源 |
 | zod | 4.6.7 | 注意是 **v4**，与指南示例的 v3 有行为差异，见 §7 |
-| drizzle-orm / drizzle-kit | 0.45.4 / 0.31.11 | 25 张表与迁移 |
+| drizzle-orm / drizzle-kit | 0.45.4 / 0.31.11 | 29 张表与迁移 |
 | mqtt | 5.16.1 | 真实 MQTT 客户端（不走内存假总线） |
 | @earendil-works/pi-agent-core | 1.1.0 | **原系统的 Agent 循环**，禁止手写 while |
 | @earendil-works/pi-ai | 1.7.0 | mock 流与真模型都依赖它的消息/流类型 |
@@ -69,11 +69,17 @@ curl -b cookies.txt -N -X POST localhost:3000/api/chat \
 - 静态资源带内容 hash + `immutable`，`index.html` 用 `no-store`，深链回退到 SPA
 - 改完 `web/` 跑 `bun run web:embed`（`bun run build` 会自动跑），把 HTML/JS/CSS 内联成 TypeScript 常量，单文件 exe 才能自带控制台
 
+### A2A 协作
+
+- 本网关暴露 `GET /.well-known/agent-card.json` 与 `POST /a2a`（JSON-RPC `message/send` / `tasks/get`）；入站需设置 `DEVICE_AGENT_A2A_TOKEN`（Bearer），未设置时端点 503。
+- 控制台「A2A」页可登记远端 Agent（URL + token）、发消息、查看任务历史；登记并启用后，Agent 工具集多出 `a2a_delegate`（`/api/tool-catalog` 19 → 20）。
+- 演示：终端 A `bun run demo:power`（3107），终端 B `bun run a2a:peer`（3200，打印 token）；把 `http://127.0.0.1:3200` + token 填进 A 的 A2A 页即可。
+
 
 首次启动会自动：
 
 1. 创建 `.device_agent/config.json`（10 个域的默认配置）
-2. 创建 / 迁移 `.device_agent/device_agent.sqlite`（25 张表，WAL 模式）
+2. 创建 / 迁移 `.device_agent/device_agent.sqlite`（29 张表，WAL 模式）
 3. 创建 `.device_agent/logs/<date>.log`（JSONL，单行 ≤ 8 KB）
 4. 打印配置摘要与 `Gateway ready`
 
@@ -82,6 +88,9 @@ curl -b cookies.txt -N -X POST localhost:3000/api/chat \
 | 命令 | 用途 |
 | --- | --- |
 | `bun run demo` | 一条命令拉起 broker + 网关 + 模拟器，打印 curl，Ctrl+C 按序关闭 |
+| `bun run demo:power` | 多场景用电安全与限电自治控制台（3107） |
+| `bun run a2a:peer` | 第二个本地 Agent 对端（3200，A2A 演示） |
+| `bun run verify:power` / `verify:power-cloud` | 设备级 / 云边协同验收 |
 | `bun run start` / `dev` | 启动 / 热重载 |
 | `bun run typecheck` / `lint` / `format` | 质量门 |
 | `bun test` | 全量单元回归 |
@@ -137,7 +146,7 @@ curl -b cookies.txt -N -X POST localhost:3000/api/chat \
 
 ## 4. 已完成：M2 / LU-03 持久化
 
-**25 张表** = 指南 22 张 + `product_versions` + `device_commands` + `ai_usage_records`
+**29 张表** = 核心 25 张（指南 22 + `product_versions` + `device_commands` + `ai_usage_records`）+ 用电场景 2 张 + A2A 2 张
 （前两张是 `AGENTS.md` 点名的核心表，指南清单未单列；`ai_usage_records` 是 LU-13 计量新增，取并集；总数仍满足 `≥ 22` 的硬指标）。
 
 | 分组 | 表 |
@@ -226,6 +235,27 @@ await agent.prompt(message);
 `provider !== "mock"` 时走 pi-ai 的 `openai-completions`（**动态 import**，mock 模式下进程完全不加载该 SDK）。
 OpenAI 兼容端点（豆包 / ollama / vLLM）只换 `baseUrl`。**工具、事件流、SSE、会话落盘一行不改。**
 
+### 用环境变量接真实模型（不改 config.json）
+
+`loadDeviceAgentConfig()` 成功解析后会用 `applyModelEnvOverrides()` 覆盖 `models.agent`，
+所以 Key 可以只存在于当前 shell 里，不必写进 `config.json`：
+
+```powershell
+$env:DEVICE_AGENT_MODEL_PROVIDER = "openai"
+$env:DEVICE_AGENT_MODEL_BASE_URL = "https://api.openai.com/v1"
+$env:DEVICE_AGENT_MODEL_ID = "gpt-4o-mini"
+$env:DEVICE_AGENT_MODEL_API_KEY = "<你的 key>"
+bun run demo:power
+```
+
+- 也认常见别名：`OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_MODEL`（仅当 provider 为 `openai` 时生效）；
+  `DEVICE_AGENT_MODEL_*` 优先级高于 `OPENAI_*`。
+- 可选 `DEVICE_AGENT_MODEL_TEMPERATURE`（0..2）、`DEVICE_AGENT_MODEL_MAX_TOKENS`（正整数），非法值静默忽略；
+  `DEVICE_AGENT_MODEL_ID` 兼容旧名 `DEVICE_AGENT_MODEL`。
+- **Bun 会自动加载当前目录的 `.env`**，把上面几行写进 `device-agent/.env` 也能生效（该文件已被 gitignore 排除）。
+- 环境变量只覆盖内存中的配置：`config.json` / `PUT /api/config` 写盘时**不会**把 Key 落盘，日志与错误信息也只露 provider/model。
+- `bun run verify:real-model` 可用本地假 OpenAI 服务验证 `openai-completions` 流式链路（**不证明**真实第三方鉴权）。
+
 ### 工具回灌是真的
 
 mock 从 system prompt 读产品作用域 → 发起 `list_devices` → 工具用 `DeviceService` **真查库** →
@@ -303,7 +333,7 @@ mock 从 system prompt 读产品作用域 → 发起 `list_devices` → 工具�
 2. **非法路径参数返回 404 而不是 400**：对方的 `prefixHttpRoutes` 用 `^[A-Za-z0-9_-]+$` 白名单过滤，`%2F`、`..` 根本进不到 handler
 3. **405 响应体用对方的形状** `{code, message}` + `Allow` 头，不再带 `details.allow`
 
-测试基线因此从移植前的 513 降到 **429**：部分用例被对方的等价（且更严格）用例替代，功能未减少。此后补 `query_service_logs` 与 HTTP drain 用例（433），M9 又加 13 条，随后补工具描述符覆盖断言 +1；LU-13 计量/usage API/SSO/真实模型路径再 +34，控制台补齐（画布/SSE/validate/versions）再 +26，设置写入与工具开关再 +3；最后补登录失败限流与动态扩展装配 +20，当前为 **530**。
+测试基线因此从移植前的 513 降到 **429**：部分用例被对方的等价（且更严格）用例替代，功能未减少。此后补 `query_service_logs` 与 HTTP drain 用例（433），M9 又加 13 条，随后补工具描述符覆盖断言 +1；LU-13 计量/usage API/SSO/真实模型路径再 +34，控制台补齐（画布/SSE/validate/versions）再 +26，设置写入与工具开关再 +3；登录失败限流与动态扩展装配 +20；用电场景 +24；A2A 与真实模型环境变量再 +23，当前为 **567**。
 
 ---
 
@@ -411,16 +441,16 @@ device-agent/
 | M2 持久化（25 表） | LU-03 | ✅ |
 | M3 设备闭环 | LU-04 | ✅ |
 | M4 Agent 单轮 | LU-05 | ✅ |
-| M5 工具系统 | LU-06 | ✅ 设备（scoped）+ 记忆 4 + 工作区 4 + 工作流 4 + 定时 4 + 技能 1 + 服务日志 1；`/api/tool-catalog` 实测 19 |
-| M6 通道与 API | LU-07 | ✅ HTTP/SSE + REST + TLS + 优雅关闭；IM / A2A / 语音通道未接（设计走查） |
+| M5 工具系统 | LU-06 | ✅ 设备（scoped）+ 记忆 4 + 工作区 4 + 工作流 4 + 定时 4 + 技能 1 + 服务日志 1；`/api/tool-catalog` 无协作 Agent 时 19、登记后 20（含 `a2a_delegate`） |
+| M6 通道与 API | LU-07 | ✅ HTTP/SSE + REST + TLS + 优雅关闭 + A2A Agent Card / JSON-RPC；IM / 语音通道未接（设计走查） |
 | M7 工作流 | LU-09 | ✅ 5 触发器 / 8 操作符 / 7 动作 / 6 节点 + 去重 + 防自激 |
 | M8 定时 + 技能 | LU-10 | ✅ 3 种调度 + 自写 cron + 策略快照 + `SKILL.md` 校验 |
-| M9 控制台 + 发布 | LU-12 / LU-13 | ✅ LU-12：十路由控制台（九页 + 设备页）+ `console-auth`（HMAC cookie / 12h / 默认强制）+ 登录失败限流（5 次/60s，可配）+ FR-27 五类提示词任务 + 静态托管与 embed + 工作流 SVG 画布 + 设备事件 SSE + 产品建模/校验 + 设备选择器 + 设置页写入 + 工具白名单开关；LU-13：`ai_usage_records` / usage API / release manifest 签名；SSO 端点骨架（未做 IdP code exchange） |
+| M9 控制台 + 发布 | LU-12 / LU-13 | ✅ LU-12：十路由控制台（九页 + 设备页）+ `console-auth`（HMAC cookie / 12h / 默认强制）+ 登录失败限流（5 次/60s，可配）+ A2A 页（Agent 登记/发消息/任务历史）+ FR-27 五类提示词任务 + 静态托管与 embed + 工作流 SVG 画布 + 设备事件 SSE + 产品建模/校验 + 设备选择器 + 设置页写入 + 工具白名单开关；LU-13：`ai_usage_records` / usage API / release manifest 签名；SSO 端点骨架（未做 IdP code exchange） |
 
-### 交付状态（2026-12-06 实测，M9 后）
+### 交付状态（2026-12-08 实测，A2A 后）
 
-- 课程交付物已产出：`docs/边缘计算课程报告.docx`（33 页 / 14 表）、`docs/答辩PPT.pptx`（12 页 16:9）、`docs/演示话术脚本.md`（535 行，含翻车补救与 Q&A）；报告/PPT 已按 510 测试 / 25 表刷新，10 张运行截图与交付 ZIP 已重打；当前代码已到 530 测试，答辩前如需文档数字一致需重打
-- 质量门：`bun test` **530 pass / 0 fail**（39 文件 / 1923 expect）；`bun run lint` **exit 0**（181 文件，0 warnings / 9 infos，均非阻断）；`db:check` 25 表 / 3 迁移；API 路由 35；`verify:m4` 16 项、`verify:merge` 18 项、`e2e:m3` 16 项、`verify:transport` 全 PASS；`verify:real-model` 35/35 PASS；`verify:package` PASS；`verify:release` 需带 `DEVICE_AGENT_RELEASE_KEY` 才能复验签名
+- 课程交付物已产出：`docs/多场景用电安全与限电自治-边缘计算课程报告.pdf`（已更新到 567 测试）、`docs/多场景用电安全与限电自治-八分钟答辩.pptx`（8 页）、`docs/演示话术脚本.md` 等；当前代码为 567 测试 / 29 表 / 6 迁移
+- 质量门：`bun test` **567 pass / 0 fail**（45 文件 / 2098 expect）；`bun run lint` **exit 0**（212 文件，0 warnings / 24 infos，均非阻断）；`db:check` 29 表 / 6 迁移；`verify:power` 7 组、`verify:power-cloud` 4 项全 PASS；`verify:m4` 16 项、`verify:merge` 18 项、`verify:transport` 全 PASS；`verify:real-model` 35/35 PASS；`verify:package` PASS；`verify:release` 需带 `DEVICE_AGENT_RELEASE_KEY` 才能复验签名
 
 ---
 

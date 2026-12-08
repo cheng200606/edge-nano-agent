@@ -22,7 +22,7 @@ import {
   type DeviceAgentConfig,
   loadDefaultDeviceAgentConfig,
 } from "@device-agent/shared/device-agent-config";
-
+import { A2AService } from "../a2a/service";
 import { CommandDispatcher } from "../devices/command-dispatcher";
 import { MqttLink } from "../devices/mqtt-link";
 import { createHealthRegistry, type HealthRegistry } from "../standalone/health";
@@ -37,6 +37,10 @@ export interface ApiFixtureOptions {
   config?: DeviceAgentConfig;
   /** health 里那个 stub 依赖是否就绪（默认 true） */
   ready?: boolean;
+  /** A2A 出站 fetch 注入；默认走真实 fetch */
+  a2aFetch?: typeof fetch;
+  /** A2A 入站 token；默认空 = 入站关闭 */
+  a2aToken?: string;
 }
 
 export interface ApiFixture {
@@ -81,6 +85,13 @@ export function createApiFixture(options: ApiFixtureOptions = {}): ApiFixture {
     startedAt: Date.now(),
     // 计量默认接线：没接线的 501 分支由 usage-api.test.ts 单独构造 deps 覆盖
     usage: new AiUsageService(handle, config.aiCredits),
+    a2a: new A2AService({
+      database: handle,
+      logger: createLogger("TestA2A"),
+      version: "0.5.1",
+      token: options.a2aToken ?? "",
+      ...(options.a2aFetch ? { fetchFn: options.a2aFetch } : {}),
+    }),
   };
 
   let disposed = false;

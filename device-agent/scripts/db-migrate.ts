@@ -4,7 +4,7 @@
  *   bun run db:migrate
  *
  * 与 `db:check` 的区别：
- *   db:check  在临时目录起一个库，只验证"迁移能否建出 24 张表"，不留痕
+ *   db:check  在临时目录起一个库，只验证"迁移能否建出 29 张表"，不留痕
  *   db:migrate 直接作用于 <home>/device_agent.sqlite，用于手动修复 / 升级既有环境
  *
  * 正常启动时网关自己会跑迁移（schema-lifecycle.ensureSchema），这个脚本是给

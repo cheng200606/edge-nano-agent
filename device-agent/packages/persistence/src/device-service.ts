@@ -1,5 +1,5 @@
 /**
- * DeviceService：24 张表的唯一数据入口。
+ * DeviceService：29 张表的唯一数据入口。
  *
  * 对应真实源码：packages/persistence/src/device-service.ts
  *

@@ -25,6 +25,7 @@ import {
 } from "@device-agent/shared/device-agent-config";
 import { resolveRuntimeBaseDir } from "@device-agent/shared/runtime-paths";
 import { resolveDeviceAgentHome } from "@device-agent/shared/workspace-env";
+import { A2AService } from "./a2a/service";
 import { createRuntimeSkills } from "./agent/skills/registry";
 import { TurnService, type TurnServiceOptions } from "./agent/turn";
 import { createTimerAutomation } from "./automation/timers/wiring";
@@ -211,6 +212,11 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
   }
 
   // ---------------- Agent 单轮 ----------------
+  const a2a = new A2AService({
+    database: handle,
+    logger: createLogger("A2A"),
+    version: "0.5.1",
+  });
   const turn = new TurnService({
     config: loaded.config,
     home,
@@ -221,7 +227,9 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
     database: handle,
     workspaceRoot: home,
     usage: aiUsage,
+    a2a,
   });
+  a2a.attachTurn(turn);
   const handleOnboarding = createDeviceOnboardingHandler(onboarding, turn);
   const handlePowerIntelligence = createPowerIntelligenceHandler(
     new PowerIntelligence(handle, service, () => onboarding.catalog()),
@@ -245,6 +253,7 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
     skills,
     logDir: home,
     usage: aiUsage,
+    a2a,
   };
   const workflowRuntime = createWorkflowRuntime(apiDeps, {
     agentRunner: createTurnWorkflowAgentRunner(turn),
@@ -274,6 +283,8 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
     timers: "on",
     workflows: "on",
     apiRoutes: api.routes.length,
+    a2aAgents: a2a.listAgents().length,
+    a2aInbound: a2a.inboundEnabled ? "on" : "off",
   });
   // 既有的 resources 处理器（本仓库新路由之外的那部分）
   const resourceHandler = createResourceHandler({
@@ -283,6 +294,7 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
     allowedTools: loaded.config.permissions.tools,
     // 与 TurnService 一致：让 `query_service_logs` 在目录里也是"真实可用"的工具
     logDir: home,
+    a2a,
   });
 
   // ---------------- HTTP ----------------
@@ -388,6 +400,7 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
         logger: createLogger("Chat"),
         cloudMode: loaded.config.cloud.worker !== "standalone",
       }),
+      a2a: (req) => a2a.handleHttp(req),
     });
   } catch (error) {
     turn.dispose();

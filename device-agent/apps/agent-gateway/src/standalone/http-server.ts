@@ -34,6 +34,9 @@ export interface HttpServerHandle {
 /** `/api/chat` 的处理器（M4 由 http-api/chat.ts 提供；不传则该路由 404）。 */
 export type ChatRouteHandler = (req: Request) => Promise<Response>;
 
+/** A2A 公开入口：Agent Card 与 JSON-RPC；返回 undefined 表示未处理。 */
+export type A2AHttpHandler = (req: Request) => Promise<Response | undefined>;
+
 export interface HttpServerOptions {
   port: number;
   health: HealthRegistry;
@@ -51,6 +54,8 @@ export interface HttpServerOptions {
   consoleAuth?: ConsoleAuth;
   /** 测试注入：跳转式 SSO；默认从环境变量读取（未配置时端点回 501） */
   sso?: SsoService;
+  /** A2A 公开入口：`/.well-known/agent-card.json` 与 `/a2a`（JSON-RPC） */
+  a2a?: A2AHttpHandler;
   /** 测试注入：登录失败限流器；默认按环境变量创建（5 次 / 60000ms） */
   loginRateLimiter?: LoginRateLimiter;
   /** 测试注入：覆盖内联的控制台资源 */
@@ -279,6 +284,19 @@ export function createHttpServer(opts: HttpServerOptions): HttpServerHandle {
 
     // ---- 控制台会话端点 ----
     if (path.startsWith("/api/auth/")) return handleAuth(req, path, clientIp);
+
+    // ---- A2A 公开入口：Agent Card 与 JSON-RPC（业务 /api 之外，不参与 console-auth）----
+    if (
+      path === "/.well-known/agent-card.json" ||
+      path === "/.well-known/agent.json" ||
+      path === "/a2a"
+    ) {
+      if (!opts.a2a) {
+        return jsonError(503, "A2A_DISABLED", "A2A is not configured in this process.");
+      }
+      const handled = await opts.a2a(req);
+      return handled ?? jsonError(404, "NOT_FOUND", `no A2A route for ${req.method} ${path}`);
+    }
 
     // ---- 业务 API 统一鉴权：cookie 或配置好的 Bearer token ----
     if (path.startsWith("/api/") && !isConsolePublicPath(path)) {

@@ -36,6 +36,7 @@ import {
   type StreamFn,
 } from "@earendil-works/pi-agent-core";
 import { type AssistantMessage, contentText } from "@earendil-works/pi-ai";
+import type { A2AToolService } from "../a2a/service";
 import type { TimerManager } from "../automation/timers/timer-manager";
 import type { CommandDispatcher } from "../devices/command-dispatcher";
 import type { Logger } from "../utils/logger";
@@ -146,6 +147,8 @@ export interface TurnServiceOptions {
   workspaceRoot?: string;
   /** 工作流服务；存在才装配工作流组 */
   workflows?: WorkflowService;
+  /** A2A 协作；存在启用中的远端 Agent 时才装配 `a2a_delegate` */
+  a2a?: A2AToolService;
   /** 副作用工具的审批通道（不传 = 默认拒绝） */
   requestApproval?: ApprovalHandler;
   preauthorizedTools?: readonly string[];
@@ -192,6 +195,7 @@ export class TurnService {
   /** 运行态根目录：`query_service_logs` 从这里读 `logs/*.log` */
   private readonly home: string;
   private workflows?: WorkflowService;
+  private readonly a2a?: A2AToolService;
   private readonly requestApprovalHandler?: ApprovalHandler;
   private readonly preauthorizedTools?: readonly string[];
   private readonly usage?: AiUsageService;
@@ -218,6 +222,7 @@ export class TurnService {
     this.workspaceRoot = options.workspaceRoot;
     this.home = options.home;
     this.workflows = options.workflows;
+    this.a2a = options.a2a;
     this.requestApprovalHandler = options.requestApproval;
     this.preauthorizedTools = options.preauthorizedTools;
     this.usage = options.usage;
@@ -332,6 +337,7 @@ export class TurnService {
           workflows: this.workflows,
           requestApproval: this.requestApprovalHandler,
           preauthorizedTools: this.preauthorizedTools,
+          a2a: this.a2a,
           // 定时工具建任务时要把"本回合真实可用的工具"冻结成快照，此时列表还没算完
           finalToolNames: () => toolNamesOf(tools),
           logDir: this.home,

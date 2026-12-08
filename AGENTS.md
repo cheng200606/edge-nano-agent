@@ -12,7 +12,7 @@
 - ⚠️ 指南上游《需求说明书》1.3 版（35 组/259 条 FR + 37 条 NFR = 296 条）不在本机，需向老师索取；需求条目细节暂以指南引用为准
 
 ## 技术栈与命令（老师规定）
-- Bun ≥ 1.3.0（**本机已装 1.4.5**）、Node ≥ 22（本机 v24.20.0 ✓）、TypeScript 5.6、Biome 2.4.5（格式化+lint+import 排序唯一真源）、zod 契约校验、Drizzle + `bun:sqlite`（**实际 25 张表，含 LU-13 `ai_usage_records`**）、agent 循环用 `@earendil-works/pi-agent-core@1.1.0`（**禁止手写 while 循环**）
+- Bun ≥ 1.3.0（**本机已装 1.4.5**）、Node ≥ 22（本机 v24.20.0 ✓）、TypeScript 5.6、Biome 2.4.5（格式化+lint+import 排序唯一真源）、zod 契约校验、Drizzle + `bun:sqlite`（**实际 29 张表：核心 25 + 用电 2 + A2A 2**）、agent 循环用 `@earendil-works/pi-agent-core@1.1.0`（**禁止手写 while 循环**）
 - 命令：`bun run start` / `bun run typecheck` / `bun run lint` / `bun test` / `bun build apps/agent-gateway/src/main.ts --compile --outfile dist/device-agent.exe`
 - 目录约定（指南 README §6）：`apps/agent-gateway/`（唯一可执行应用）+ `packages/{shared,persistence,iot-platform,prompts,skitter}` + `web/`；运行态 `.device_agent/`（config.json / device_agent.sqlite / logs）不提交
 - MQTT broker：EMQX 5.x 或 Mosquitto（M3/LU-04 起需要）；**本机用真实 mosquitto 2.1.4，项目托管在 1884**（1883 被安装器服务占用，停止需管理员，故避开）
@@ -27,10 +27,10 @@
 已完成里程碑（M0–M9）：
 - **M0 / LU-01 骨架** ✅ 10 域配置（`.strict()` 拒未知域）、JSONL 日志 ≤8KB、`/livez` + `/readyz` 语义分离、默认只监听 127.0.0.1、CLI 分派
 - **M1 / LU-02 契约层** ✅ DeviceSpec（7 类型/3 事件类型/telemetry 兼容）、spec→TypeBox、10 个 MQTT 主题模板、工具描述符、会话 ID 校验
-- **M2 / LU-03 持久化** ✅ 25 张表 Drizzle schema（M9 后新增 LU-13 的 `ai_usage_records`）+ 3 个 drizzle-kit 迁移 + `DeviceService` 门面（幂等注册、游标分页、命令台账四态、事务级联删除）
+- **M2 / LU-03 持久化** ✅ 29 张表 Drizzle schema（核心 25 + 用电 2 + A2A 2）+ 6 个 drizzle-kit 迁移 + `DeviceService` 门面（幂等注册、游标分页、命令台账四态、事务级联删除）
 - **M3 / LU-04 设备闭环** ✅ 真实 mosquitto(1884) + MQTT 入口 + 命令台账回填 + 本地模拟器；`bun run e2e:m3` 16 项断言全 PASS
 - **M4 / LU-05 Agent 单轮** ✅ `POST /api/chat` SSE 流式；用 pi-agent-core 的 `Agent` 类（**无手写循环**）；mock StreamFn 一行配置换真模型；会话落 `pi-sessions/<id>.jsonl`
-- **M5 / LU-06 工具系统** ✅ 设备工具（对方实现，scoped `deviceId` Literal）+ 记忆 4 + 工作区 4 + 工作流 4 + 定时 4 + 技能 1 + 服务日志 1；按作用域动态装配，`/api/tool-catalog` 实测 19 个；产品白名单/语音/定时快照三道裁剪；`use_command` 全链路
+- **M5 / LU-06 工具系统** ✅ 设备工具（对方实现，scoped `deviceId` Literal）+ 记忆 4 + 工作区 4 + 工作流 4 + 定时 4 + 技能 1 + 服务日志 1；按作用域动态装配，`/api/tool-catalog` 无协作 Agent 时 19 个、登记后 20 个（含 `a2a_delegate`）；产品白名单/语音/定时快照三道裁剪；`use_command` 全链路
 - **M6 / LU-07 REST** ✅ 产品/设备/事件/标签/命令/运维 + 工作流/定时端点；405 + `Allow` 头；`/api/config` 递归脱敏；优雅关闭（drain → 等空闲 → 逐层关闭）
 - **M7 / LU-09 工作流** ✅ 5 触发器 / 8 操作符 / 7 动作 / 6 节点；六条图校验；去重键；防自激三道防线；陈旧 running 启动收敛
 - **M8 / LU-10 定时 + 技能** ✅ 自写 5 字段 cron（含时区、DST 多候选）+ 3 种调度类型 + 调度器（单轮 20 / 并发 8 / misfire）+ 策略快照；`SKILL.md` 校验、路径逃逸拒绝、`use_skill`
@@ -40,19 +40,22 @@
 - **跳转式 SSO 端点（LU-12/FR-21 扩展）** ⚠️ `/api/auth/login-url` + `/api/auth/callback`：state 随机/一次性/10 分钟 TTL，默认未配置返回 501；**未做 IdP code exchange**，配置后回调只校验 `state` + `code` 非空就签发会话。仅作为课程端点骨架，不要当生产 SSO 用；控制台登录页仍走账号口令。
 - **控制台登录失败限流** ✅ `standalone/login-rate-limit.ts`：按 `username|clientIp` 滑动窗口，默认 5 次/60 秒；命中返回 429 `LOGIN_RATE_LIMITED` + `Retry-After`；成功登录清零；`DEVICE_AGENT_CONSOLE_LOGIN_MAX_ATTEMPTS` / `DEVICE_AGENT_CONSOLE_LOGIN_WINDOW_MS` 可覆盖。动态扩展注册表也已接入 `createAgentTools()` 装配（默认空注册表，工具目录不变）。
 
-质量门（2026-12-06 晚实测，控制台补齐 + 登录限流后）：
-- `bun test` **530 pass / 0 fail**（39 文件，1923 expect）
+- **A2A 协作** ✅ `a2a_agents` / `a2a_tasks`（第 28、29 张表）+ `0005_a2a` 迁移；`A2AService` 支持 Agent 注册、出站 JSON-RPC `message/send`、入站 `/.well-known/agent-card.json` + `POST /a2a`（Bearer token）、任务落库；控制台 A2A 页可增删 Agent、发消息、看任务历史；`a2a_delegate` 工具在登记并启用协作 Agent 后装配；`bun run a2a:peer` 可起第二个本地 Agent 对端。
+- **真实模型 Key** ✅ `applyModelEnvOverrides()`：`DEVICE_AGENT_MODEL_PROVIDER/BASE_URL/API_KEY/ID/TEMPERATURE/MAX_TOKENS` 覆盖配置，provider=openai 时兼容 `OPENAI_API_KEY/BASE_URL/MODEL`；Key 不写回 `config.json`（`PUT /api/config` 读取时显式关闭 env 覆盖）。
+
+质量门（2026-12-08 实测，A2A + 真实模型环境变量后）：
+- `bun test` **567 pass / 0 fail**（45 文件，2098 expect）
 - `bun run typecheck` **0 error**
-- `bun run lint` **exit 0**（181 文件，0 warnings / 9 infos，均非阻断）
+- `bun run lint` **exit 0**（212 文件，0 warnings / 24 infos，均非阻断）
 - 回归脚本：`bun run db:check` OK（25 表 / 3 迁移 / WAL / FK=1）、`bun run e2e:m3` OK（16 项）、`bun run verify:m4` OK（16 项）、`bun run verify:merge` OK（18 项 + 401 鉴权）、`bun run verify:transport` OK（cookie/Bearer/TLS）、`bun run verify:package` OK、`bun run build` OK（单文件 111.6 MB，含新控制台）
 - `bun run verify:release`：带 `DEVICE_AGENT_RELEASE_KEY` 时通过；未带且清单 `signed=true` 时按预期 exit 1
-- 课程交付物：`docs/边缘计算课程报告.docx`（33 页）、`docs/答辩PPT.pptx`（12 页 16:9；另有 `答辩PPT-15分钟.pptx`）、`docs/演示话术脚本.md`（535 行）；报告/PPT 已刷新到 510 pass / 25 表 / `ae22cbd`（2026-12-06），当前代码为 530 pass，答辩前如需数字一致需重打；10 张运行截图与交付 ZIP 已重打（2026-12-06）
+- 课程交付物：`docs/多场景用电安全与限电自治-边缘计算课程报告.pdf`（已更新到 567 测试）、`docs/多场景用电安全与限电自治-八分钟答辩.pptx`（8 页，无测试数字）、`docs/多场景用电安全与限电自治-八分钟答辩与复演.md` 等已改为新主题名；当前代码为 567 pass / 29 表 / 6 迁移
 
 尚未完成（如实记录）：
 - **SSO 的真实身份校验**：`/api/auth/callback` 未做 IdP code exchange / JWT 验签；配置 issuer/clientId 后只校验 state + 任意非空 code，默认关闭。接真实 IdP 前不能当认证用。
-- **A2A / IM / 语音**：按设计边界未实现；`/api/a2a/agents` 返回 `implemented=false`，不伪造在线列表。
+- **A2A 已实现，IM / 语音仍未实现**：A2A 提供 `/.well-known/agent-card.json`、`POST /a2a`（Bearer token）、`/api/a2a/agents|tasks`、控制台 A2A 页与 `a2a_delegate`；IM / 语音通道仍按设计边界不交付。
 - **`bash tests/e2e.sh` 的 SDK 段**：python + C 段依赖工具链，缺工具链时自动 SKIP（8b53213），不再中断；要实测两种客户端需装工具链。
-- `/api/tool-catalog` 只列真实装配的 19 个，不是描述符表全量（刻意如此：目录必须与实际可用性一致）。
+- `/api/tool-catalog` 只列真实装配的工具：无协作 Agent 时 19 个，登记并启用 A2A Agent 后 20 个（含 `a2a_delegate`），不是描述符表全量（刻意如此：目录必须与实际可用性一致）。
 - **release 签名密钥管理**：密钥只在构建/验证环境变量里，不落库；换机器验签必须导出同一把，否则 `verify:release` 会失败。
 - **控制台剩余差距**：工作流画布是手写 SVG 布局，没有 ELK 自动布局；设置保存后需要重启网关（明确提示，不谎称热加载）。登录失败限流已做（5 次/60 秒，可配），但未做验证码/账户锁定。
 
@@ -63,7 +66,7 @@
 - JSONL 日志单行 ≤ 8 KB；模块边界：`shared` 不得 import `persistence`（`lint:boundaries` 挡）
 - 状态必须落库：先建 5 张核心表（products / product_versions / devices / device_events / device_commands）跑通再扩 22 张；幂等三件套 = 唯一键 + INSERT OR IGNORE + 去重表；SQLite 必须开 WAL
 - 命令下发成功 ≠ completed，台账三态 pending / completed|failed / timeout，超时靠台账轮询不是 setTimeout
-- 工具数量动态（无设备 22 基线 → 带 DeviceSpec 25 → 叠加扩展），禁止写死数量断言
+- 工具数量动态（指南 22 基线；当前无设备 19，登记 A2A 协作 Agent 后 20；带 DeviceSpec 叠加 scoped 工具），禁止写死数量断言
 - 配置校验失败要列出字段路径；恢复出来的原工程源码不要全量 format（行号漂移）
 
 ## 实际进度（原「12 天冲刺路线」已作废，保留结论）
@@ -76,12 +79,13 @@
 - **12.05**：用户裁决「以 `e35b8ec` 为准，只补它没有的」，移植得到 `94b2210`，随后 `65eb8dd` 修文档、`beca801` 对齐 biome schema（429 pass，main）
 - **12.06**：M9 落地（console-auth → FR-27 → 九页控制台 + 静态托管 / embed），446 pass；随后修工具描述符注册表，447 pass；控制台改为默认强制登录，验收脚本统一用 `scripts/console-session.ts` 换 cookie
 - **12.06 晚**：LU-13 计量与发布清单签名、SSO 端点骨架、控制台增强（产品/设备/工作流/定时/日志/图表）落地，481 pass；随后补齐工作流画布、设备事件 SSE、产品建模/校验、设备选择器、日志轮询，507 pass；再补设置页可编辑与工具白名单开关，510 pass；最后补登录失败限流、动态扩展装配与交付文档同步，530 pass；重新 `web:embed`，`bun run build` + `verify:package` OK；报告/PPT 刷新到 510/25 表，10 张截图与交付 ZIP 重打
+- **12.07–12.08**：另一条线交付“多场景用电安全与限电自治”（设备接入审核、知识/推理、边缘自治、云边同步，542 pass）；本次在其上补 A2A（Agent Card + JSON-RPC + 控制台 + `a2a_delegate` + `a2a:peer`）、真实模型环境变量覆盖、`demo:power` 非 TTY 保活、移除旧命名并同步文档，当前 **567 pass / 45 文件 / 29 表 / 6 迁移**
 
-**剩余项（截止 12-07）**：
-1. **交付物人工核版**：报告/PPT/截图/ZIP 已重打；答辩前再核版式、页码与 ZIP 排除项（不应含 .device_agent / node_modules / dist）
+**剩余项（截至 12-08）**：
+1. **交付物人工核版**：报告/PPT 的数字快照仍是 542/25 表，与当前 567/29 不一致；答辩前重打或口头说明
 2. **控制台剩余差距**：ELK 自动布局；设置保存后的重启提示已做，热加载未做
 3. **答辩机准备**：`bash tests/e2e.sh` 的 SDK python/C 段缺工具链时自动 SKIP；要实跑需装工具链
-4. **设计边界不交付**：A2A、IM、语音（`/api/a2a/agents` 明确 `implemented=false`）；真实 SSO 需补 code exchange
+4. **设计边界不交付**：IM、语音；真实 SSO 需补 code exchange（A2A 已实现，入站需 `DEVICE_AGENT_A2A_TOKEN`）
 
 原裁剪原则仍适用：单元超期立即砍到"验收命令能跑"的最小实现；契约先定死、状态落库、异常分支必写（指南 §7 三件事）。
 

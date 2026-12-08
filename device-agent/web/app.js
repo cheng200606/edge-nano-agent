@@ -34,7 +34,7 @@
     "/workspace/schedules": ["定时任务", "Cron / Interval / Once、修改、暂停与实时事件"],
     "/workspace/logs": ["运行日志", "JSONL 日志文件、尾部查看与下载"],
     "/workspace/settings": ["设置", "Agent 模型 / MQTT / 语音 / 权限（保存需重启）"],
-    "/workspace/a2a": ["A2A", "与其他 Agent 的协作（设计边界）"],
+    "/workspace/a2a": ["A2A", "与其他 Agent 的协作"],
     "/workspace/about": ["关于", "版本、健康检查与运行态诊断"],
   };
 
@@ -1490,7 +1490,7 @@
     const dorm = view.querySelector("#dorm-panel");
     if (dorm) {
       mountDormPanel(dorm);
-      document.querySelector("#page-title").textContent = "电序 · 实时监控";
+      document.querySelector("#page-title").textContent = "多场景用电安全与限电自治 · 实时监控";
       document.querySelector("#page-sub").textContent = "多场景用电安全控制台";
     }
     const refresh = async () => {
@@ -4930,19 +4930,164 @@
 
   async function renderA2a(view) {
     let data = null;
+    let tasks = null;
     let failure = null;
     try {
-      data = await api("/a2a/agents");
+      [data, tasks] = await Promise.all([api("/a2a/agents"), api("/a2a/tasks?limit=20")]);
     } catch (error) {
       failure = error;
     }
+    const agents = asArray(data?.agents);
+    const history = asArray(tasks?.tasks);
+    const inbound = data?.inbound || {};
     view.innerHTML = `
-      <div class="notice">A2A 属于 LU-08 的设计边界：本轮没有接其他 Agent。这里的接口返回 <span class="badge-code">implemented=false</span>，不伪造在线列表。</div>
+      <div class="notice">A2A 协作已启用：本网关的 Agent Card 在 <a href="/.well-known/agent-card.json" target="_blank" rel="noreferrer">/.well-known/agent-card.json</a>，JSON-RPC 端点为 <span class="badge-code">POST /a2a</span>。${inbound.enabled ? "入站 Bearer 鉴权已开启。" : "入站未开启：设置 DEVICE_AGENT_A2A_TOKEN 后重启网关。"}</div>
       ${panel(
-        "已发现的 Agent",
-        failure ? "" : `implemented=${data?.implemented === true ? "true" : "false"}`,
-        failure ? errorBox(failure) : empty("0 个（A2A 未实现）"),
+        "协作 Agent",
+        `${agents.length} 个`,
+        failure
+          ? errorBox(failure)
+          : agents.length
+            ? `<table><thead><tr><th>ID</th><th>名称</th><th>端点</th><th>最近状态</th><th>操作</th></tr></thead><tbody>${agents
+                .map(
+                  (agent) => `<tr>
+                    <td class="mono">${esc(agent.id)}</td>
+                    <td>${esc(agent.name)}</td>
+                    <td class="mono truncate" title="${esc(agent.url)}">${esc(agent.url)}</td>
+                    <td>${esc(agent.lastStatus == null ? "未调用" : agent.lastStatus === 0 ? "网络错误" : String(agent.lastStatus))}${agent.lastCheckedAt ? `<div class="muted">${esc(fmtTime(agent.lastCheckedAt))}</div>` : ""}</td>
+                    <td class="table-actions">
+                      <button class="ghost" data-a2a-send="${esc(agent.id)}">发消息</button>
+                      <button class="ghost danger" data-a2a-delete="${esc(agent.id)}">删除</button>
+                    </td>
+                  </tr>`,
+                )
+                .join("")}</tbody></table>`
+            : empty("还没有登记协作 Agent。远端需要暴露 POST /a2a（JSON-RPC message/send）。"),
+        { actions: `<button class="primary" id="a2a-add">新增 Agent</button>` },
+      )}
+      ${panel(
+        "最近任务",
+        `${history.length} 条`,
+        history.length
+          ? `<table><thead><tr><th>时间</th><th>方向</th><th>Agent</th><th>状态</th><th>请求</th><th>响应</th></tr></thead><tbody>${history
+              .map(
+                (task) => `<tr>
+                  <td class="muted">${esc(fmtTime(task.createdAt))}</td>
+                  <td>${esc(task.direction === "inbound" ? "入站" : "出站")}</td>
+                  <td class="mono">${esc(task.agentId || "—")}</td>
+                  <td>${esc(task.state)}</td>
+                  <td class="truncate" title="${esc(task.requestText)}">${esc(String(task.requestText || "").slice(0, 80))}</td>
+                  <td class="truncate" title="${esc(task.responseText || task.errorText || "")}">${esc(String(task.responseText || task.errorText || "").slice(0, 80))}</td>
+                </tr>`,
+              )
+              .join("")}</tbody></table>`
+          : empty("还没有 A2A 任务。"),
       )}`;
+
+    view.querySelector("#a2a-add")?.addEventListener("click", () => openA2aAddModal());
+    view.querySelectorAll("[data-a2a-send]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const agent = agents.find((item) => item.id === button.dataset.a2aSend);
+        if (agent) openA2aSendModal(agent);
+      });
+    });
+    view.querySelectorAll("[data-a2a-delete]").forEach((button) => {
+      button.addEventListener("click", async () => {
+        const agent = agents.find((item) => item.id === button.dataset.a2aDelete);
+        if (!agent) return;
+        const ok = await confirmAction({
+          title: "删除协作 Agent",
+          message: `将删除「${agent.name}」的登记，不会影响远端服务。`,
+          detail: `DELETE /api/a2a/agents/${agent.id}`,
+          confirmText: "删除",
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          await api(`/a2a/agents/${encodeURIComponent(agent.id)}`, { method: "DELETE" });
+          toast(`已删除 ${agent.id}`, "success");
+          renderRoute();
+        } catch (error) {
+          toast(error instanceof Error ? error.message : String(error), "error");
+        }
+      });
+    });
+  }
+
+  function openA2aAddModal() {
+    const root = openModal({
+      title: "新增协作 Agent",
+      sub: "远端需暴露 POST /a2a（JSON-RPC message/send）",
+      width: 680,
+      body: `
+        <div class="grid-2">
+          <label class="field"><span>名称</span><input id="a2a-name" placeholder="宿舍边缘 Agent" autofocus /></label>
+          <label class="field"><span>ID（可选）</span><input id="a2a-id" placeholder="peer-dorm" /></label>
+        </div>
+        <label class="field"><span>端点 URL</span><input id="a2a-url" placeholder="http://127.0.0.1:3200" /></label>
+        <label class="field"><span>Bearer token（可选）</span><input id="a2a-token" type="password" autocomplete="new-password" placeholder="远端要求的 token" /></label>
+        <label class="field"><span>说明</span><input id="a2a-desc" placeholder="用途 / 场景" /></label>`,
+      footer: `<button class="ghost" data-modal-close>取消</button><button class="primary" id="a2a-create">保存</button>`,
+    });
+    root.querySelector("#a2a-create").addEventListener("click", async () => {
+      const name = root.querySelector("#a2a-name").value.trim();
+      const url = root.querySelector("#a2a-url").value.trim();
+      const id = root.querySelector("#a2a-id").value.trim();
+      const token = root.querySelector("#a2a-token").value;
+      const description = root.querySelector("#a2a-desc").value.trim();
+      if (!name || !url) {
+        toast("名称和端点 URL 必填", "error");
+        return;
+      }
+      try {
+        await api("/a2a/agents", {
+          method: "POST",
+          body: { name, url, ...(id ? { id } : {}), ...(token ? { token } : {}), description },
+        });
+        toast("协作 Agent 已登记", "success");
+        closeModal();
+        renderRoute();
+      } catch (error) {
+        toast(error instanceof Error ? error.message : String(error), "error");
+      }
+    });
+  }
+
+  function openA2aSendModal(agent) {
+    const root = openModal({
+      title: `向 ${agent.name} 发消息`,
+      sub: `POST /api/a2a/agents/${agent.id}/message`,
+      width: 680,
+      body: `
+        <label class="field"><span>消息</span><textarea id="a2a-message" rows="5" autofocus>请汇报你负责场景的当前功率与限电状态。</textarea></label>
+        <div id="a2a-reply"></div>`,
+      footer: `<button class="ghost" data-modal-close>关闭</button><button class="primary" id="a2a-send">发送</button>`,
+    });
+    root.querySelector("#a2a-send").addEventListener("click", async () => {
+      const message = root.querySelector("#a2a-message").value.trim();
+      const reply = root.querySelector("#a2a-reply");
+      if (!message) {
+        toast("消息不能为空", "error");
+        return;
+      }
+      reply.innerHTML = `<div class="empty"><span class="spinner"></span> 等待远端回答…</div>`;
+      try {
+        const data = await api(`/a2a/agents/${encodeURIComponent(agent.id)}/message`, {
+          method: "POST",
+          body: { message },
+        });
+        const task = data?.task || {};
+        reply.innerHTML = panel(
+          "远端回答",
+          `${task.state || "completed"} · ${task.id || ""}`,
+          `<pre class="json">${esc(task.responseText || task.errorText || "（空）")}</pre>`,
+          { heading: 3 },
+        );
+        toast("A2A 任务已完成", "success");
+      } catch (error) {
+        reply.innerHTML = errorBox(error);
+      }
+    });
   }
 
   // ------------------------------------------------------------------ 关于

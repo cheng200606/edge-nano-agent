@@ -13,6 +13,7 @@
 
 import type { TimerManager } from "../automation/timers/timer-manager";
 import { byMethod as routeByMethod, prefixHttpRoutes as routeTable } from "../http/routing";
+import { createA2ARoutes } from "./a2a-api";
 import type { ApiDeps } from "./api-context";
 import { createDeviceEventRoutes } from "./device-events-stream";
 import { createDeviceRoutes } from "./devices-api";
@@ -87,6 +88,7 @@ export function createApiRouter(deps: ApiDeps, options: ApiRouterOptions = {}): 
     ...createDeviceEventRoutes(deps),
     ...createOpsRoutes(deps),
     ...createPlatformRoutes(deps),
+    ...createA2ARoutes(deps),
     ...createWorkflowRoutes(deps, options.workflowRuntime),
     ...createTimerRoutes({ manager: options.timers, logger: deps.logger }),
     ...createUsageRoutes(deps),

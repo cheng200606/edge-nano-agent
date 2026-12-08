@@ -156,6 +156,7 @@ tbody tr:hover { background: var(--panel-2); }
 tbody tr:last-child td { border-bottom: 0; }
 .mono { font-family: var(--mono); font-size: 12px; }
 .muted { color: var(--muted); }
+.truncate { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .pill {
   display: inline-flex; align-items: center; gap: 6px;

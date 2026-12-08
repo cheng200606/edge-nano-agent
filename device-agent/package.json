@@ -37,6 +37,7 @@
     "demo": "bun scripts/demo.ts",
     "socket": "bun scripts/socket.ts",
     "demo:power": "bun scripts/dorm-power.ts --appliances",
+    "a2a:peer": "bun scripts/a2a-peer.ts",
     "verify:power": "bun scripts/dorm-power.ts --appliances --verify",
     "compare:power": "bun scripts/compare-power.ts",
     "power:edge": "bun scripts/dorm-power.ts --edge-only",

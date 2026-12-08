@@ -130,7 +130,12 @@ export function createOpsRoutes(deps: ApiDeps): Route[] {
         let base = deps.config;
         if (existsSync(path)) {
           try {
-            base = loadDeviceAgentConfig(deps.home, { strict: true }).config;
+            // 关掉环境变量覆盖：写盘时只能持久化 config.json 自己的值，
+            // 绝不能把 DEVICE_AGENT_MODEL_* / OPENAI_* 里的密钥写进文件。
+            base = loadDeviceAgentConfig(deps.home, {
+              strict: true,
+              applyEnvOverrides: false,
+            }).config;
           } catch (error) {
             throw new ApiError(
               500,
