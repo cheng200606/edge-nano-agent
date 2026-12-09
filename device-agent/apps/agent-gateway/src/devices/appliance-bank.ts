@@ -4,6 +4,7 @@ import {
   inferPower,
   MAX_POWER_SAMPLE_AGE_MS,
   MAX_POWER_SOCKETS,
+  planSignature,
   POWER_KNOWLEDGE,
   type PowerCatalog,
   type PowerLoad,
@@ -146,6 +147,7 @@ export class ApplianceBank {
       freeSlots: MAX_POWER_SOCKETS - this.units.length,
       maxSingleW: this.units.length < MAX_POWER_SOCKETS ? available : 0,
       targets,
+      downgrades: reasoning.downgrades,
       projected: reasoning.projected,
       reasoning,
       lastAudit: this.lastAudit,
@@ -240,7 +242,9 @@ export class ApplianceBank {
       this.pendingSampleAt = now;
       event = {
         type: "alert",
-        event: inventory.targets.length ? "appliance_overload" : "protected_overload",
+        event: inventory.targets.length || inventory.downgrades.length
+          ? "appliance_overload"
+          : "protected_overload",
         payload: {
           episodeId: this.pending,
           sampledAt: now,
@@ -269,15 +273,32 @@ export class ApplianceBank {
       this.catalog(),
       applicableStrategy(this.strategy(), this.pendingSampleAt),
     );
-    if (!plan.targets.length || planKey !== plan.targets.join(",")) return false;
-    const labels = [];
+    if ((!plan.targets.length && !plan.downgrades.length) || planKey !== planSignature(plan))
+      return false;
+    const shedLabels: string[] = [];
+    const downLabels: string[] = [];
+    for (const item of plan.downgrades) {
+      const unit = this.units.find((candidate) => candidate.key === item.key);
+      if (!unit) continue;
+      unit.watts = item.toWatts;
+      this.updateUsage(unit, now);
+      downLabels.push(`${unit.model.label} #${unit.key} 降至 ${item.toWatts} W`);
+    }
     for (const unit of this.units)
       if (plan.targets.includes(unit.key)) {
         unit.on = false;
         this.updateUsage(unit, now);
-        labels.push(unit.model.label + " #" + unit.key);
+        shedLabels.push(unit.model.label + " #" + unit.key);
       }
-    this.decision = "持续超限，按供电优先级已停用 " + labels.join("、");
+    this.decision = [
+      downLabels.length ? "持续超限，已降档 " + downLabels.join("、") : "",
+      shedLabels.length
+        ? (downLabels.length ? "已停用 " : "持续超限，按供电优先级已停用 ") +
+          shedLabels.join("、")
+        : "",
+    ]
+      .filter(Boolean)
+      .join("；");
     this.verification = {
       episodeId: this.pending,
       commandId,

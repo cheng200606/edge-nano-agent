@@ -9,6 +9,7 @@ import {
 } from "../devices/power-intelligence";
 import { findAppliance } from "../devices/power-knowledge";
 import {
+  powerStrategyRevision,
   readPowerStrategy,
   type Strategy,
   setPowerStrategy,
@@ -18,7 +19,11 @@ import {
 const hours = z.number().int().min(1).max(168).default(24);
 const analysisAction = z.discriminatedUnion("action", [
   z.object({ action: z.literal("diagnose"), hours, episodeId: z.uuid().optional() }),
-  z.object({ action: z.literal("simulate"), loads: proposedLoads }),
+  z.object({
+    action: z.literal("simulate"),
+    loads: proposedLoads,
+    protectedModelIds: z.array(z.string().max(64)).max(12).default([]),
+  }),
   z.object({ action: z.literal("suggest"), hours }),
   z.object({ action: z.literal("report"), hours }),
   z.object({ action: z.literal("replay"), hours, strategy: strategySchema }),
@@ -95,7 +100,7 @@ export function createPowerIntelligenceHandler(analysis: PowerIntelligence, turn
       case "diagnose":
         return analysis.diagnose(deviceId, input.hours, input.episodeId);
       case "simulate":
-        return analysis.simulate(deviceId, input.loads);
+        return analysis.simulate(deviceId, input.loads, input.protectedModelIds);
       case "suggest":
         return analysis.suggest(deviceId, input.hours);
       case "report":
@@ -105,7 +110,7 @@ export function createPowerIntelligenceHandler(analysis: PowerIntelligence, turn
         const result = analysis.replay(deviceId, input.hours, input.strategy);
         const signedAt = Date.now();
         const reviewToken = result.rows.length
-          ? `${signedAt}.${signature(deviceId, input.hours, input.strategy, result.currentVersion, signedAt).toString("hex")}`
+          ? `${signedAt}.${signature(deviceId, input.hours, input.strategy, result.reviewRevision, signedAt).toString("hex")}`
           : null;
         return { ...result, reviewToken };
       }
@@ -146,17 +151,21 @@ export function createPowerIntelligenceHandler(analysis: PowerIntelligence, turn
         const now = Date.now();
         if (!match || now - Number(match[1]) > ttl || Number(match[1]) > now)
           throw new PowerAnalysisError("POWER_STRATEGY_REVIEW_REQUIRED", 409);
-        const current = readPowerStrategy(analysis.handle, deviceId);
-        const expected = signature(
-          deviceId,
-          input.hours,
-          input.strategy,
-          current?.version ?? null,
-          Number(match[1]),
-        );
-        if (!timingSafeEqual(expected, Buffer.from(match[2], "hex")))
-          throw new PowerAnalysisError("POWER_STRATEGY_REVIEW_REQUIRED", 409);
-        const version = setPowerStrategy(analysis.handle, deviceId, input.strategy);
+        const version = analysis.handle.sqlite
+          .transaction(() => {
+            const currentRevision = powerStrategyRevision(analysis.handle, deviceId);
+            const expected = signature(
+              deviceId,
+              input.hours,
+              input.strategy,
+              currentRevision,
+              Number(match[1]),
+            );
+            if (!timingSafeEqual(expected, Buffer.from(match[2], "hex")))
+              throw new PowerAnalysisError("POWER_STRATEGY_REVIEW_REQUIRED", 409);
+            return setPowerStrategy(analysis.handle, deviceId, input.strategy);
+          })
+          .immediate();
         return Response.json({ active: { ...input.strategy, version } });
       }
       if (input.action === "draft") {
@@ -179,8 +188,8 @@ export function createPowerIntelligenceHandler(analysis: PowerIntelligence, turn
         const text = await modelText(
           turn,
           [
-            'Choose one read-only analysis and return one JSON object: {"action":"diagnose","hours":24}, {"action":"suggest","hours":24}, {"action":"report","hours":24}, or {"action":"simulate","loads":[{"modelId":"fan","count":2,"durationMinutes":15}]}.',
-            "If a duration is missing use 15 minutes as a simulation assumption. Use only known model IDs. Do not emit Markdown or carry out changes.",
+            'Choose one read-only analysis and return one JSON object: {"action":"diagnose","hours":24}, {"action":"suggest","hours":24}, {"action":"report","hours":24}, or {"action":"simulate","loads":[{"modelId":"fan","count":2,"durationMinutes":15}],"protectedModelIds":[]}.',
+            "If a duration is missing use 15 minutes as a simulation assumption. Include requested protected devices in protectedModelIds. Use only known model IDs. Do not emit Markdown or carry out changes.",
             `Catalog: ${JSON.stringify(models)}`,
             `User question: ${input.question}`,
           ].join("\n"),

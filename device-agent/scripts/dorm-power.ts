@@ -29,6 +29,7 @@ import {
   startPowerSync,
 } from "../apps/agent-gateway/src/devices/power-cloud-sync";
 import {
+  planSignature,
   POWER_KNOWLEDGE,
   type PowerCatalog,
   type queryPowerKnowledge,
@@ -128,7 +129,7 @@ async function verifyInventory(
     assert.equal(row?.status, "completed");
     assert.deepEqual(row.input, {
       episodeId: audit.episodeId,
-      planKey: audit.plan.targets.join(","),
+      planKey: planSignature(audit.plan),
     });
     assert.ok(isRecord(row.response) && row.response.episodeId === audit.episodeId);
     assert.equal(inventory?.totalPowerW, after);

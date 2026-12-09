@@ -14,6 +14,11 @@ export const strategySchema = z
     protectedModelIds: modelIds,
     preferShedModelIds: modelIds,
     window: z.object({ start: hour, end: hour }).nullable(),
+    /**
+     * 是否允许"降档运行"：优先把可调设备压到额定下限，而不是直接切除。
+     * 默认 false，保持既有"二态切除"行为不变（历史策略记录没有该字段也按 false 处理）。
+     */
+    allowDowngrade: z.boolean().default(false),
   })
   .refine(
     (value) =>
@@ -25,14 +30,22 @@ export type Strategy = z.infer<typeof strategySchema>;
 export type SavedStrategy = Strategy & { version: number };
 type StrategyDb = Pick<DatabaseHandle, "db">;
 
-export function readPowerStrategy(handle: StrategyDb, deviceId: string): SavedStrategy | undefined {
-  const latest = handle.db
+function latestStrategy(handle: StrategyDb, deviceId: string) {
+  return handle.db
     .select()
     .from(powerStrategies)
     .where(eq(powerStrategies.deviceId, deviceId))
     .orderBy(desc(powerStrategies.id))
     .limit(1)
     .get();
+}
+
+export function powerStrategyRevision(handle: StrategyDb, deviceId: string) {
+  return latestStrategy(handle, deviceId)?.id ?? null;
+}
+
+export function readPowerStrategy(handle: StrategyDb, deviceId: string): SavedStrategy | undefined {
+  const latest = latestStrategy(handle, deviceId);
   const parsed = strategySchema.safeParse(latest?.definition);
   if (parsed.success && latest) return { ...parsed.data, version: latest.id };
 }

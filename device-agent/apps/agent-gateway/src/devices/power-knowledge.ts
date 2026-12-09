@@ -20,6 +20,7 @@ const applianceProfiles = [
     priority: 1,
     protection: "essential",
     marker: "classroom-201",
+    minWatts: 160,
   },
   {
     id: "podium",
@@ -36,8 +37,17 @@ const applianceProfiles = [
     priority: 2,
     protection: "interruptible",
     marker: "charging-01",
+    minWatts: 300,
   },
-  { id: "fan", label: "循环扇", rated: 120, priority: 2, protection: "interruptible", marker: "" },
+  {
+    id: "fan",
+    label: "循环扇",
+    rated: 120,
+    priority: 2,
+    protection: "interruptible",
+    marker: "",
+    minWatts: 40,
+  },
   {
     id: "heater",
     label: "辅助加热器",
@@ -45,6 +55,7 @@ const applianceProfiles = [
     priority: 3,
     protection: "interruptible",
     marker: "",
+    minWatts: 250,
   },
 ] as const;
 
@@ -122,6 +133,12 @@ export interface ApplianceModel {
   deviceKind?: string;
   evidence?: { identity: string; protocol: string; rated: string };
   deviceSpec?: DeviceSpec;
+  /**
+   * 可调下限（瓦）。省略表示该设备只能通断、不能降档。
+   * 有值时表示"降档运行"合法：保持供电，把功率压到 `minWatts..rated` 之间，
+   * 这是限电的首选手段，切除只在降档仍不足以回到预算时使用。
+   */
+  minWatts?: number;
 }
 
 export interface PowerCatalog {
@@ -189,11 +206,46 @@ export function inferPower(
   );
   const required = total >= limit ? total - budget : 0;
   const candidateWatts = candidates.reduce((sum, item) => sum + item.watts, 0);
+
+  // 降档优先：保持设备在线，只把功率压到各自下限；降档仍不足以回到预算时才切除。
+  // 仅在策略显式 allowDowngrade 时启用，默认路径保持原有「二态切除」行为不变。
+  const allowDowngrade = strategy?.allowDowngrade === true;
+  const tunables = allowDowngrade
+    ? candidates.filter(
+        ({ model, watts }) => model.minWatts !== undefined && watts > model.minWatts,
+      )
+    : [];
+  let downgrade: { items: Array<{ key: string; toWatts: number }>; released: number } | undefined;
+  // 同样受 12 接口上限约束：最多 4095 个非空组合。
+  if (required > 0 && tunables.length) {
+    for (let mask = 1; mask < 2 ** tunables.length; mask++) {
+      const picked = tunables.filter((_, index) => mask & (1 << index));
+      const released = picked.reduce(
+        (sum, item) => sum + (item.watts - (item.model.minWatts ?? item.watts)),
+        0,
+      );
+      if (released < required) continue;
+      if (
+        !downgrade ||
+        released < downgrade.released ||
+        (released === downgrade.released && picked.length < downgrade.items.length)
+      ) {
+        downgrade = {
+          items: picked.map((item) => ({
+            key: item.key,
+            toWatts: item.model.minWatts ?? item.watts,
+          })),
+          released,
+        };
+      }
+    }
+  }
+
   let solution:
     | { targets: PowerLoad[]; important: number; preferredCount: number; released: number }
     | undefined;
   // A bank has at most 12 sockets, which bounds this search to 4095 nonempty subsets.
-  if (required > 0 && candidateWatts >= required) {
+  if (required > 0 && !downgrade && candidateWatts >= required) {
     for (let mask = 1; mask < 2 ** candidates.length; mask++) {
       const targets = candidates.filter((_, index) => mask & (1 << index));
       const released = targets.reduce((sum, item) => sum + item.watts, 0);
@@ -213,10 +265,19 @@ export function inferPower(
       }
     }
   }
-  const released = solution?.released ?? 0;
+  const released = downgrade?.released ?? solution?.released ?? 0;
   const targets = solution?.targets.map(({ key }) => key) ?? [];
+  const downgrades = downgrade?.items ?? [];
   const outcome =
-    total < limit ? (total < warning ? "normal" : "warning") : solution ? "shed" : "manual";
+    total < limit
+      ? total < warning
+        ? "normal"
+        : "warning"
+      : downgrade
+        ? "downgrade"
+        : solution
+          ? "shed"
+          : "manual";
   return {
     knowledgeVersion: catalog.version,
     strategyVersion: strategy && "version" in strategy ? strategy.version : null,
@@ -241,6 +302,7 @@ export function inferPower(
       priority: model.priority,
     })),
     targets,
+    downgrades,
     outcome,
     explanation: {
       knowledgeIds: [
@@ -272,3 +334,17 @@ export function inferPower(
 }
 
 export type PowerReasoning = ReturnType<typeof inferPower>;
+
+/**
+ * 方案指纹：网关下发与设备执行必须对同一个方案达成一致。
+ *
+ * 无降档时恰好等于 `targets.join(",")`，与历史契约逐字节兼容；
+ * 有降档时追加 `|key:toWatts,...`，避免"切断集合相同但调功不同"被判为同一方案。
+ */
+export function planSignature(plan: {
+  targets: readonly string[];
+  downgrades?: readonly { key: string; toWatts: number }[];
+}): string {
+  const down = (plan.downgrades ?? []).map((item) => `${item.key}:${item.toWatts}`).join(",");
+  return down ? `${plan.targets.join(",")}|${down}` : plan.targets.join(",");
+}

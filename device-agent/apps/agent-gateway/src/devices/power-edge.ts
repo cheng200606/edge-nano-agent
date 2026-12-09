@@ -8,6 +8,7 @@ import {
   inferPower,
   MAX_POWER_SAMPLE_AGE_MS,
   MAX_POWER_SOCKETS,
+  planSignature,
   POWER_KNOWLEDGE,
   type PowerCatalog,
   type PowerLoad,
@@ -137,7 +138,7 @@ export function evaluatePowerEvent(
   const reasoning = inferPower(resolved, true, catalog, applicableStrategy(strategy, sampledAt));
   return {
     eventName:
-      reasoning.outcome === "shed"
+      reasoning.outcome === "shed" || reasoning.outcome === "downgrade"
         ? "appliance_overload"
         : reasoning.outcome === "manual"
           ? "protected_overload"
@@ -148,7 +149,7 @@ export function evaluatePowerEvent(
       sampledAt,
       totalPowerW: reasoning.total,
       executionSite: "edge-gateway",
-      planKey: reasoning.targets.join(","),
+      planKey: planSignature(reasoning),
       loads,
       reasoning,
     },

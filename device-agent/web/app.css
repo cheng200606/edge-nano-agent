@@ -729,3 +729,20 @@ html[data-theme="dark"] .dorm-console {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+.power-intel-result { min-width: 0; overflow-wrap: anywhere; }
+.power-intel-result:empty { display: none; }
+.power-intel-result > * + * { margin-top: 10px; }
+.power-intel-answer { padding: 10px 12px; border-radius: 8px; background: var(--power-soft); white-space: pre-wrap; }
+.power-intel-list { display: grid; gap: 8px; padding: 0; list-style: none; }
+.power-intel-list li, .power-intel-comparison > div { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.power-intel-list p { margin-top: 4px; }
+.power-intel-comparison ul { margin: 6px 0 0; padding-left: 19px; }
+.power-intel-peak { color: var(--power-accent); font-size: 24px; font-weight: 700; }
+.power-intel-load { display: grid; grid-template-columns: minmax(125px, 2fr) 1fr 1fr auto; gap: 8px; align-items: end; margin-bottom: 8px; }
+.power-intel-load button { white-space: nowrap; }
+.power-intel-options { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+@media (max-width: 760px) {
+  .power-intel-load { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .power-intel-load button { justify-self: start; }
+}

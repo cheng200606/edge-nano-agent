@@ -83,6 +83,7 @@
   let pollTimer = null;
   let clockTimer = null;
   let chartTimer = null;
+  let chartVisibleHandler = null;
   let logTimer = null;
   let modalEl = null;
   let modalResolve = null;
@@ -1021,6 +1022,10 @@
       clearInterval(chartTimer);
       chartTimer = null;
     }
+    if (chartVisibleHandler) {
+      document.removeEventListener("visibilitychange", chartVisibleHandler);
+      chartVisibleHandler = null;
+    }
     if (logTimer) {
       clearInterval(logTimer);
       logTimer = null;
@@ -1152,6 +1157,7 @@
       <dl class="power-audit">
         <dt>处置编号</dt><dd class="mono">${esc(decision.episodeId)}</dd>
         <dt>知识版本</dt><dd>${esc(plan.knowledgeVersion)}</dd>
+        ${plan.strategyVersion ? `<dt>策略版本</dt><dd>${esc(plan.strategyVersion)}</dd>` : ""}
         <dt>选中负载</dt><dd>${esc(selected.map((entry) => `${label(entry)} #${entry.key}`).join("、") || "无")}</dd>
         <dt>保障负载</dt><dd>${esc(protectedLoads.join("、") || "无")}</dd>
         <dt>命令编号</dt><dd class="mono">${esc(receipt?.id || "—")}</dd>
@@ -1315,6 +1321,251 @@
     refresh();
   }
 
+  function powerIntelligenceMarkup() {
+    return `<section class="power-group" id="power-intelligence" tabindex="-1" aria-labelledby="power-intelligence-title">
+      <header class="power-group-head"><h2 id="power-intelligence-title">智能分析与策略</h2></header>
+      <section class="power-card">
+        <header class="power-section-head"><h3>异常诊断与处置复盘</h3></header>
+        <div class="power-card-body">
+          <form id="power-intel-query" class="form">
+            <label class="field"><span>向 AI 提问</span><input name="question" maxlength="1200" placeholder="刚才为什么超限？同时开两台循环扇和一台加热器会怎样？"></label>
+            <div class="row">
+              <button type="submit" name="action" value="ask" class="primary">分析问题</button>
+              <label class="select-wrap">历史范围 <select name="hours"><option value="1">近 1 小时</option><option value="24" selected>近 24 小时</option><option value="168">近 7 天</option></select></label>
+              <button type="submit" name="action" value="diagnose" class="ghost">异常诊断</button>
+              <button type="submit" name="action" value="suggest" class="ghost">错峰建议</button>
+              <button type="submit" name="action" value="report" class="ghost">处置复盘</button>
+            </div>
+          </form>
+          <div class="power-intel-result" data-intel-query-result aria-live="polite"></div>
+        </div>
+      </section>
+      <section class="power-card">
+        <header class="power-section-head"><h3>接入前推演</h3></header>
+        <div class="power-card-body">
+          <form id="power-intel-sim" class="form">
+            <div data-intel-loads></div>
+            <div class="row"><button type="button" class="ghost" data-intel-add>再加一种设备</button><button type="submit" class="primary">比较同时启动与错峰</button></div>
+          </form>
+          <div class="power-intel-result" data-intel-sim-result aria-live="polite"></div>
+        </div>
+      </section>
+      <section class="power-card">
+        <header class="power-section-head"><h3>策略起草与历史回放</h3><p class="power-note" data-intel-active></p></header>
+        <div class="power-card-body">
+          <form id="power-intel-policy" class="form">
+            <label class="field"><span>策略描述</span><input name="question" maxlength="1200" placeholder="每日 08:00 到 18:00 保留教学投影，优先调整循环扇"></label>
+            <div class="row"><button type="submit" name="action" value="draft" class="ghost">用 AI 起草</button></div>
+            <label class="field"><span>策略名称</span><input name="policyName" maxlength="80"></label>
+            <div class="grid-2">
+              <label class="field"><span>生效开始（北京时间，可选）</span><input name="start" type="time"></label>
+              <label class="field"><span>生效结束（北京时间，可选）</span><input name="end" type="time"></label>
+            </div>
+            <div class="grid-2">
+              <fieldset class="onboarding-fields"><legend>额外保障设备</legend><div class="power-intel-options" data-intel-protected></div></fieldset>
+              <fieldset class="onboarding-fields"><legend>优先停用设备</legend><div class="power-intel-options" data-intel-preferred></div></fieldset>
+            </div>
+            <div class="row">
+              <button type="submit" name="action" value="replay" class="ghost">用历史超限记录回放</button>
+              <label><input type="checkbox" name="reviewed" disabled> 我已核对回放结果</label>
+              <button type="submit" name="action" value="activate" class="primary" disabled>启用已审核策略</button>
+              <button type="button" data-intel-deactivate class="ghost" hidden>停用当前策略</button>
+            </div>
+          </form>
+          <div class="power-intel-result" data-intel-policy-result aria-live="polite"></div>
+        </div>
+      </section>
+    </section>`;
+  }
+
+  function powerIntelligenceResult(action, data) {
+    const outcomes = { normal: "正常", warning: "进入预警", downgrade: "降档运行", shed: "需限电", manual: "需人工处置" };
+    const status = { verified: "遥测复核通过", mismatch: "遥测不符", interrupted: "复核中断", completed: "已回执，待复核", pending: "等待回执", failed: "执行失败", timeout: "回执超时", protected_overload: "仅余保障负载", appliance_overload: "暂无命令", power_decision_rejected: "输入被拒绝" };
+    const label = (value) => esc(status[value] || value || "—");
+    const valueW = (value) => Number.isFinite(value) ? `${value} W` : "—";
+    const scope = data.start && data.end ? `<p class="power-note">${esc(fmtTime(data.start))} 至 ${esc(fmtTime(data.end))}${data.truncated ? " · 事件较多，仅显示查询上限内的记录" : ""}</p>` : "";
+    const incident = (row) => {
+      const summary = [row.previousWatts === null ? "" : `先前 ${valueW(row.previousWatts)}`, row.detectedWatts === null ? "" : `超限时 ${valueW(row.detectedWatts)}`, row.verification?.watts === undefined ? "" : `复核 ${valueW(row.verification.watts)}`].filter(Boolean).join(" → ");
+      const evidence = [
+        `事件 #${row.eventId}`,
+        row.priorTelemetryId ? `先前遥测 #${row.priorTelemetryId}` : "",
+        row.command?.id ? `命令 ${row.command.id}` : "",
+        row.verification?.eventId ? `复核事件 #${row.verification.eventId}` : "",
+      ].filter(Boolean).join(" · ");
+      return `<li><strong>${esc(fmtTime(row.at))} · ${label(row.verification?.status || row.command?.status || row.event)}</strong>
+        ${summary ? `<p>${esc(summary)}</p>` : ""}
+        ${row.newLoads.length ? `<p>相邻遥测观察到新增 ${esc(row.newLoads.map((load) => `${load.label} #${load.key}`).join("、"))}</p>` : ""}
+        ${row.selected.length ? `<p>拟停用 ${esc(row.selected.map((load) => `${load.label} #${load.key}`).join("、"))}</p>` : ""}
+        <p class="power-note">${esc(evidence)}${row.reason && row.event === "power_decision_rejected" ? ` · ${esc(row.reason)}` : ""}${row.command?.errorCode ? ` · ${esc(row.command.errorCode)}` : ""}</p></li>`;
+    };
+    if (action === "diagnose") {
+      return `${scope}<p>节点 ${esc(deviceStatusLabel(data.nodeStatus))} · 最近上报 ${esc(fmtTime(data.lastSeenAt))} · 观测峰值 ${valueW(data.metric?.maximum)}</p>
+        ${data.incident ? `<ul class="power-intel-list">${incident(data.incident)}</ul>` : '<p class="power-empty">该范围没有对应的超限或处置记录。</p>'}`;
+    }
+    if (action === "report") {
+      const counts = Object.entries(data.counts).map(([key, count]) => `<span class="pill">${label(key)} ${esc(count)}</span>`).join("");
+      const issues = data.issues.map((issue) => `${status[issue.code] || issue.code} ${issue.count} 次，事件 ${issue.eventIds.map((id) => `#${id}`).join("、")}`);
+      return `${scope}${data.items.length ? `<div class="row">${counts}</div>${issues.length ? `<p>${esc(issues.join("；"))}</p>` : ""}<ul class="power-intel-list">${data.items.map(incident).join("")}</ul>` : '<p class="power-empty">该范围没有处置记录。</p>'}`;
+    }
+    if (action === "simulate") {
+      const minute = (value) => esc(Number(value.toFixed(1)));
+      const schedule = (name, item) => `<div><h3>${name}</h3><p class="power-intel-peak">${valueW(item.peakWatts)}</p><p>达到限额 ${minute(item.overLimitMinutes)} 分钟 · 预计 ${minute(item.durationMinutes)} 分钟完成</p><ul>${item.phases.map((phase) => `<li>第 ${minute(phase.start)}–${minute(phase.end)} 分钟 · ${valueW(phase.watts)} · ${esc(outcomes[phase.outcome])}${phase.targets.length ? ` · 拟停 ${esc(phase.targets.map((target) => target.label).join("、"))}` : ""}</li>`).join("")}</ul></div>`;
+      return `<p class="power-note">以 ${esc(fmtTime(data.snapshotAt))} 的 ${valueW(data.baselineWatts)} 为基础，新增设备按额定功率计算。${data.extraProtected.length ? `本次推演额外保障 ${esc(data.extraProtected.join("、"))}。` : ""}</p><div class="grid-2 power-intel-comparison">${schedule("同时启动", data.simultaneous)}${schedule("逐台错峰", data.staggered)}</div>`;
+    }
+    if (action === "suggest") {
+      return `${scope}${data.groups.length ? `<ul class="power-intel-list">${data.groups.map((group) => `<li><strong>${esc(group.labels.join("、"))}</strong><p>同现 ${esc(group.count)} 次 · 样本事件 #${esc(group.example)}${group.simultaneous !== null ? ` · 同时运行 ${valueW(group.simultaneous)}，逐台运行 ${valueW(group.staggered)}` : ""}</p></li>`).join("")}</ul>` : '<p class="power-empty">该范围没有两类或多台可调设备同时超限的记录。</p>'}`;
+    }
+    if (action === "replay") {
+      const outcome = (plan) => `${esc(outcomes[plan.outcome])} · 预计 ${valueW(plan.projectedWatts)}${plan.targets.length ? ` · 停 ${esc(plan.targets.map((target) => target.label).join("、"))}` : ""}`;
+      return `${scope}<p class="power-note">可回放 ${esc(data.rows.length)} 条 · 缺少快照或未能还原 ${esc(data.skipped)} 条</p>
+        ${data.rows.length ? `<div class="power-table"><table><thead><tr><th>历史事件</th><th>当前策略试算</th><th>草稿策略试算</th></tr></thead><tbody>${data.rows.map((row) => `<tr><td>#${esc(row.eventId)} · ${esc(fmtTime(row.at))}</td><td>${outcome(row.baseline)}</td><td>${outcome(row.proposed)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="power-empty">没有可回放的快照。请先用本节点产生一次超限事件。</p>'}`;
+    }
+    return "";
+  }
+
+  async function mountPowerIntelligence(host, deviceId) {
+    const path = `/dorm-power/intelligence?deviceId=${encodeURIComponent(deviceId)}`;
+    const post = (body) => api(path, { method: "POST", body });
+    const query = host.querySelector("#power-intel-query");
+    const simulation = host.querySelector("#power-intel-sim");
+    const policy = host.querySelector("#power-intel-policy");
+    const rows = host.querySelector("[data-intel-loads]");
+    const protect = host.querySelector("[data-intel-protected]");
+    const prefer = host.querySelector("[data-intel-preferred]");
+    const activate = policy.querySelector('[value="activate"]');
+    const reviewed = policy.elements.namedItem("reviewed");
+    const deactivate = host.querySelector("[data-intel-deactivate]");
+    const queryResult = host.querySelector("[data-intel-query-result]");
+    const simResult = host.querySelector("[data-intel-sim-result]");
+    const policyResult = host.querySelector("[data-intel-policy-result]");
+    const hours = () => Number(query.elements.namedItem("hours").value);
+    let models = [];
+    let reviewToken = null;
+    const errorMessage = (error) => ({
+      POWER_ANALYSIS_MODEL_JSON_REQUIRED: "当前模型没有返回可用的分析指令。请配置真实模型，或使用下方的直接分析功能。",
+      POWER_ANALYSIS_MODEL_FAILED: "模型暂不可用。可以直接诊断、推演或回放。",
+      POWER_ANALYSIS_PLAN_INVALID: "无法确定分析意图。请明确设备型号、数量或要查的时段。",
+      POWER_ANALYSIS_FRESH_INVENTORY_REQUIRED: "等节点上报新的设备清单后再试算。",
+      POWER_SIMULATION_SOCKET_LIMIT: "拟接入台数超过该节点剩余接口。",
+      POWER_STRATEGY_REVIEW_REQUIRED: "策略或历史范围已变更，或回放已过期。请重新回放。",
+      POWER_STRATEGY_MODEL_INVALID: "策略引用了未知型号，或把保障设备列为优先停用。",
+      POWER_ANALYSIS_INPUT_INVALID: "请检查必填字段、数量和时间范围。",
+    })[error.code] ?? error.message;
+    const errorState = (target, error) => { target.textContent = errorMessage(error); };
+    function resetReview() {
+      reviewToken = null;
+      reviewed.checked = false;
+      reviewed.disabled = true;
+      activate.disabled = true;
+    }
+    function markActive(active) {
+      host.querySelector("[data-intel-active]").textContent = active ? `当前策略 ${active.name} · 版本 ${active.version}${active.window ? ` · ${active.window.start}–${active.window.end}` : " · 全天"}` : "当前使用默认保障规则";
+      deactivate.hidden = !active;
+    }
+    function addLoad() {
+      if (rows.children.length >= 8 || !models.length) return;
+      rows.insertAdjacentHTML("beforeend", `<div class="power-intel-load">
+        <label class="field"><span>设备型号</span><select name="model">${models.map((model) => `<option value="${esc(model.id)}">${esc(model.label)} · ${esc(model.rated)} W</option>`).join("")}</select></label>
+        <label class="field"><span>台数</span><input name="count" type="number" min="1" max="12" value="1" required></label>
+        <label class="field"><span>运行分钟</span><input name="minutes" type="number" min="1" max="120" value="15" required></label>
+        <button type="button" class="ghost" data-intel-remove>移除</button>
+      </div>`);
+    }
+    function strategyDraft() {
+      const start = policy.elements.namedItem("start").value;
+      const end = policy.elements.namedItem("end").value;
+      const checked = (group) => [...group.querySelectorAll("input:checked")].map(({ value }) => value);
+      return { name: policy.elements.namedItem("policyName").value, protectedModelIds: checked(protect), preferShedModelIds: checked(prefer), window: start || end ? { start, end } : null };
+    }
+    function fillStrategy(draft) {
+      policy.elements.namedItem("policyName").value = draft.name;
+      policy.elements.namedItem("start").value = draft.window?.start || "";
+      policy.elements.namedItem("end").value = draft.window?.end || "";
+      for (const input of protect.querySelectorAll("input")) input.checked = draft.protectedModelIds.includes(input.value);
+      for (const input of prefer.querySelectorAll("input")) input.checked = draft.preferShedModelIds.includes(input.value);
+    }
+    async function busy(button, target, work) {
+      if (button.disabled) return;
+      button.disabled = true;
+      target.textContent = "正在分析…";
+      try { await work(); }
+      catch (error) { errorState(target, error); }
+      finally { button.disabled = button === activate ? !(reviewToken && reviewed.checked) : false; }
+    }
+    query.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = event.submitter;
+      if (!button) return;
+      const action = button.value;
+      await busy(button, queryResult, async () => {
+        const body = action === "ask" ? { action, question: query.elements.namedItem("question").value } : { action, hours: hours() };
+        const result = await post(body);
+        queryResult.innerHTML = action === "ask" ? `${result.summary ? `<p class="power-intel-answer">${esc(result.summary)}</p>` : ""}${powerIntelligenceResult(result.analysis.action, result.evidence)}` : powerIntelligenceResult(action, result);
+      });
+    });
+    host.querySelector("[data-intel-add]").addEventListener("click", addLoad);
+    rows.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-intel-remove]");
+      if (button && rows.children.length > 1) button.closest(".power-intel-load").remove();
+    });
+    simulation.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!rows.children.length || !event.submitter) return;
+      await busy(event.submitter, simResult, async () => {
+        const loads = [...rows.children].map((row) => ({
+          modelId: row.querySelector("select").value, count: row.querySelector('[name="count"]').valueAsNumber,
+          durationMinutes: row.querySelector('[name="minutes"]').valueAsNumber,
+        }));
+        simResult.innerHTML = powerIntelligenceResult("simulate", await post({ action: "simulate", loads }));
+      });
+    });
+    query.elements.namedItem("hours").addEventListener("change", resetReview);
+    policy.addEventListener("input", (event) => { if (event.target !== reviewed) resetReview(); });
+    reviewed.addEventListener("change", () => { activate.disabled = !(reviewed.checked && reviewToken); });
+    policy.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = event.submitter;
+      if (!button) return;
+      const action = button.value;
+      if (action !== "activate") resetReview();
+      await busy(button, policyResult, async () => {
+        if (action === "draft") {
+          const result = await post({ action, question: policy.elements.namedItem("question").value });
+          fillStrategy(result.draft);
+          policyResult.textContent = "策略草稿已生成，可以修改并回放。";
+        } else if (action === "replay") {
+          const result = await post({ action, hours: hours(), strategy: strategyDraft() });
+          policyResult.innerHTML = powerIntelligenceResult(action, result);
+          reviewToken = result.reviewToken;
+          reviewed.disabled = !reviewToken;
+        } else {
+          const result = await post({ action, hours: hours(), strategy: strategyDraft(), reviewToken, confirmed: reviewed.checked });
+          markActive(result.active);
+          resetReview();
+          policyResult.textContent = `已启用策略 ${result.active.name}。`;
+        }
+      });
+    });
+    deactivate.addEventListener("click", () => busy(deactivate, policyResult, async () => {
+      const result = await post({ action: "deactivate", confirmed: true });
+      markActive(result.active);
+      resetReview();
+      policyResult.textContent = "已恢复默认保障规则。";
+    }));
+    try {
+      const data = await api(path);
+      models = data.models;
+      for (const [group, entries] of [[protect, models], [prefer, models.filter((model) => model.protection === "interruptible")]]) {
+        group.innerHTML = entries.map((model) => `<label><input type="checkbox" value="${esc(model.id)}"> ${esc(model.label)}</label>`).join("");
+      }
+      addLoad();
+      markActive(data.active);
+      if (data.active) fillStrategy(data.active);
+      const initial = await post({ action: "diagnose", hours: hours() });
+      if (!queryResult.textContent && initial.incident) queryResult.innerHTML = powerIntelligenceResult("diagnose", initial);
+    } catch (error) { errorState(queryResult, error); }
+  }
+
   function powerMonitoringMarkup({ online, offline, devicePanel, chartPanel, eventPanel, chatPanel, actionsHtml }) {
     return `<div class="dorm-console" id="dorm-panel">
       <section class="power-hero" id="power-overview" tabindex="-1" aria-labelledby="power-title">
@@ -1334,6 +1585,7 @@
         <a href="#power-overview">运行总览</a>
         <a href="#power-admission">接入评估</a>
         <a href="#power-audit">限电与审计</a>
+        <a href="#power-intelligence">智能分析与策略</a>
         <a href="#power-devices">设备与遥测</a>
         <a href="#power-ops">事件与问答</a>
       </nav>
@@ -1374,6 +1626,7 @@
           </div>
         </section>
       </div>
+      ${powerIntelligenceMarkup()}
       <section class="power-group" id="power-devices" tabindex="-1" aria-labelledby="power-devices-title">
         <header class="power-group-head">
           <h2 id="power-devices-title">设备与遥测</h2>
@@ -1526,6 +1779,7 @@
     const dorm = view.querySelector("#dorm-panel");
     if (dorm) {
       mountDormPanel(dorm);
+      mountPowerIntelligence(dorm.querySelector("#power-intelligence"), state.deviceId || "dorm-301");
     }
     const refresh = () => renderRoute();
     view.querySelector("#refresh-monitor").addEventListener("click", refresh);
@@ -1576,8 +1830,15 @@
           chartTimer = null;
           return;
         }
+        // 后台标签页跳过本轮：不做无意义的轮询，切回前台后最迟 5 s 内自动补一次。
+        if (document.hidden) return;
         loadTelemetry(view, { silent: true });
       }, 5000);
+      // 从后台切回前台时立刻补一次，不必等下一个 5 s 周期。
+      chartVisibleHandler = () => {
+        if (!document.hidden && view.isConnected) loadTelemetry(view, { silent: true });
+      };
+      document.addEventListener("visibilitychange", chartVisibleHandler);
     }
   }
 
@@ -2184,7 +2445,10 @@
       const sub = view.querySelector("#chart-sub");
       const windowLabel =
         windowMs === 300000 ? "近 5 分钟" : windowMs === 3600000 ? "近 1 小时" : windowMs === 86400000 ? "近 24 小时" : "全部";
-      if (sub) sub.textContent = `${state.deviceId} · ${field || "—"} · ${windowLabel} · ${samples.length} 点`;
+      if (sub)
+        sub.textContent =
+          `${state.deviceId} · ${field || "—"} · ${windowLabel} · ${samples.length} 点` +
+          (options.silent ? ` · 更新 ${fmtZoned(Date.now())}` : "");
       if (samples.length === 0) {
         delete host.dataset.chartMarkup;
         host.innerHTML = richEmpty(
