@@ -29,9 +29,9 @@ import {
   startPowerSync,
 } from "../apps/agent-gateway/src/devices/power-cloud-sync";
 import {
-  planSignature,
   POWER_KNOWLEDGE,
   type PowerCatalog,
+  planSignature,
   type queryPowerKnowledge,
 } from "../apps/agent-gateway/src/devices/power-knowledge";
 import type { SavedStrategy } from "../apps/agent-gateway/src/devices/power-strategy";

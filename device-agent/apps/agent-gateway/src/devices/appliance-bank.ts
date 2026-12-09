@@ -4,11 +4,11 @@ import {
   inferPower,
   MAX_POWER_SAMPLE_AGE_MS,
   MAX_POWER_SOCKETS,
-  planSignature,
   POWER_KNOWLEDGE,
   type PowerCatalog,
   type PowerLoad,
   type PowerReasoning,
+  planSignature,
 } from "./power-knowledge";
 import { applicableStrategy, type SavedStrategy } from "./power-strategy";
 
@@ -242,9 +242,10 @@ export class ApplianceBank {
       this.pendingSampleAt = now;
       event = {
         type: "alert",
-        event: inventory.targets.length || inventory.downgrades.length
-          ? "appliance_overload"
-          : "protected_overload",
+        event:
+          inventory.targets.length || inventory.downgrades.length
+            ? "appliance_overload"
+            : "protected_overload",
         payload: {
           episodeId: this.pending,
           sampledAt: now,
@@ -293,8 +294,7 @@ export class ApplianceBank {
     this.decision = [
       downLabels.length ? "持续超限，已降档 " + downLabels.join("、") : "",
       shedLabels.length
-        ? (downLabels.length ? "已停用 " : "持续超限，按供电优先级已停用 ") +
-          shedLabels.join("、")
+        ? (downLabels.length ? "已停用 " : "持续超限，按供电优先级已停用 ") + shedLabels.join("、")
         : "",
     ]
       .filter(Boolean)

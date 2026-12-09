@@ -12,9 +12,9 @@ import { ApplianceBank } from "./appliance-bank";
 import {
   findAppliance,
   inferPower,
-  planSignature,
   POWER_KNOWLEDGE,
   type PowerLoad,
+  planSignature,
 } from "./power-knowledge";
 import type { Strategy } from "./power-strategy";
 

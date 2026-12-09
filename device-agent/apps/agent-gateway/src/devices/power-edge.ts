@@ -8,10 +8,10 @@ import {
   inferPower,
   MAX_POWER_SAMPLE_AGE_MS,
   MAX_POWER_SOCKETS,
-  planSignature,
   POWER_KNOWLEDGE,
   type PowerCatalog,
   type PowerLoad,
+  planSignature,
 } from "./power-knowledge";
 import { applicableStrategy, type SavedStrategy } from "./power-strategy";
 
