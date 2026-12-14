@@ -16,6 +16,8 @@ import type { Logger } from "../utils/logger";
 
 export interface ApiDeps {
   service: DeviceService;
+  managedDemoMqtt?: boolean;
+  powerCatalog?: () => import("../devices/power-knowledge").PowerCatalog;
   config: DeviceAgentConfig;
   health: HealthRegistry;
   dispatcher: CommandDispatcher;

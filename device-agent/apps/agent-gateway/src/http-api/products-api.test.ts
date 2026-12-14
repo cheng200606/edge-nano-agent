@@ -6,6 +6,9 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
+import { ApplianceBank } from "../devices/appliance-bank";
+import { readPublishedPowerCatalog } from "../devices/device-onboarding";
+import { localDraft } from "./power-creation";
 import type { ProductView } from "./resource-lookup";
 import type { ErrorBody } from "./test-support";
 import { type ApiFixture, callApi, createApiFixture } from "./test-support";
@@ -348,4 +351,37 @@ describe("DELETE /api/products/:productId", () => {
     expect(status).toBe(405);
     expect(headers.get("allow")).toBe("DELETE, GET, PATCH");
   });
+});
+
+test("simulation requires a valid rating and explicit permission before automatic shedding", async () => {
+  const create = (id: string, rated: number, priority: number, allowShedding: boolean) =>
+    callApi(fx.router, "POST", "/api/products", {
+      id,
+      name: id,
+      metadata: { powerSimulation: { rated, priority, allowShedding } },
+    });
+  expect((await create("fan", 500, 2, true)).status).toBe(409);
+  expect((await create("sim-ac", 0, 2, true)).status).toBe(400);
+  expect((await create("sim-ac", 1500, 2, false)).status).toBe(400);
+  expect((await create("sim-ac", 1500, 0, true)).status).toBe(400);
+  const catalog = () => readPublishedPowerCatalog(fx.handle);
+  const bank = new ApplianceBank(["light", "router", "desk", "fan"], () => 1000, catalog);
+  expect(bank.recognizes("sim-ac")).toBe(false);
+  expect(localDraft("model", "创建空调模型，额定功率1.5千瓦")).toMatchObject({
+    simulation: { rated: 1500, priority: 2 },
+  });
+  expect((await create("sim-ac", 1500, 2, true)).status).toBe(201);
+  expect(bank.change({ action: "add", model: "sim-ac" })).toBe(true);
+  expect(bank.snapshot().totalPowerW).toBe(1900);
+  bank.sample(1000);
+  bank.sample(2000);
+  const event = bank.sample(3000).event;
+  expect(bank.apply(event?.payload.episodeId, "5", "test-ac", 3100)).toBe(true);
+  const result = bank.sample(4000);
+  expect(result.audit?.status).toBe("verified");
+  expect(result.inventory.totalPowerW).toBe(400);
+  expect(result.inventory.units[4]).toMatchObject({ on: false, watts: 0, rated: 1500 });
+  expect((await create("sim-protected", 1500, 1, false)).status).toBe(201);
+  const protectedBank = new ApplianceBank(["desk", "sim-protected"], () => 1000, catalog);
+  expect(protectedBank.snapshot().targets).toEqual([]);
 });

@@ -8,11 +8,13 @@ import {
   type PowerCatalog,
   type PowerLoad,
   type PowerReasoning,
+  planSignature,
 } from "./power-knowledge";
 import { applicableStrategy, type SavedStrategy } from "./power-strategy";
 
 export { APPLIANCES } from "./power-knowledge";
 
+export const SWITCH_COMMAND = "set_appliance_power";
 export const INVENTORY_COMMAND = "apply_appliance_plan";
 export const inventoryRule = {
   id: "appliance-selective-shed",
@@ -30,6 +32,8 @@ export const inventoryRule = {
   minTriggerIntervalMs: 0,
 };
 type Unit = PowerLoad & {
+  instanceId: string;
+  lastSwitchCommandId?: string;
   usedMs: number;
   activeSince: number | null;
 };
@@ -71,6 +75,23 @@ export class ApplianceBank {
   recognizes(modelId: string) {
     return Boolean(findAppliance(modelId, this.catalog()));
   }
+  switchPower(
+    input: { key?: unknown; instanceId?: unknown; power?: unknown } | undefined,
+    commandId: string,
+  ) {
+    const unit = this.units.find(
+      (item) => item.key === input?.key && item.instanceId === input?.instanceId,
+    );
+    if (!unit || !input || (input.power !== "on" && input.power !== "off"))
+      return "POWER_TARGET_INVALID";
+    const on = input.power === "on";
+    if (unit.on === on) return "POWER_STATE_UNCHANGED";
+    if (on && unit.model.rated > this.snapshot().available) return "POWER_CAPACITY_LOW";
+    if (!this.change({ action: on ? "resume" : "pause", key: unit.key }))
+      return "POWER_SWITCH_REJECTED";
+    unit.lastSwitchCommandId = commandId;
+    return null;
+  }
   change(input: { action?: unknown; model?: unknown; key?: unknown; watts?: unknown }) {
     const now = this.clock();
     const unit = this.units.find((u) => u.key === input.key);
@@ -79,6 +100,7 @@ export class ApplianceBank {
       if (!model || this.units.length >= MAX_POWER_SOCKETS) return false;
       this.units.push({
         key: String(++this.serial),
+        instanceId: randomUUID(),
         model,
         watts: model.rated,
         on: true,
@@ -95,10 +117,13 @@ export class ApplianceBank {
       input.watts <= unit.model.rated
     )
       unit.watts = input.watts;
+    else if (input.action === "pause" && unit.on) unit.on = false;
     else if (input.action === "resume" && !unit.on && unit.model.rated <= this.snapshot().available)
       unit.on = true;
     else return false;
     if (unit) this.updateUsage(unit, now);
+    if (unit && (input.action === "pause" || input.action === "resume"))
+      unit.instanceId = randomUUID();
     if (this.verification) this.verification.interrupted = true;
     const current = this.snapshot(now);
     if (input.action === "add") {
@@ -146,6 +171,7 @@ export class ApplianceBank {
       freeSlots: MAX_POWER_SOCKETS - this.units.length,
       maxSingleW: this.units.length < MAX_POWER_SOCKETS ? available : 0,
       targets,
+      downgrades: reasoning.downgrades,
       projected: reasoning.projected,
       reasoning,
       lastAudit: this.lastAudit,
@@ -153,6 +179,8 @@ export class ApplianceBank {
       admission: this.admission,
       units: this.units.map((u) => ({
         key: u.key,
+        instanceId: u.instanceId,
+        lastSwitchCommandId: u.lastSwitchCommandId,
         modelId: u.model.id,
         label: u.model.label,
         rated: u.model.rated,
@@ -201,7 +229,13 @@ export class ApplianceBank {
       const status =
         interrupted || now - executedAt > MAX_POWER_SAMPLE_AGE_MS
           ? "interrupted"
-          : observed === plan.projected && targetsOff
+          : observed === plan.projected &&
+              targetsOff &&
+              plan.downgrades.every(({ key, toWatts }) =>
+                inventory.units.some(
+                  (unit) => unit.key === key && unit.on && unit.watts === toWatts,
+                ),
+              )
             ? "verified"
             : "mismatch";
       audit = { episodeId, commandId, executedAt, sampledAt: now, status, observed, plan };
@@ -233,14 +267,22 @@ export class ApplianceBank {
           };
         }
       | undefined;
-    if (this.pending && inventory.targets.length && now >= this.retryAt) this.pending = "";
+    if (
+      this.pending &&
+      (inventory.targets.length || inventory.downgrades.length) &&
+      now >= this.retryAt
+    )
+      this.pending = "";
     if (this.streak >= 3 && !this.pending) {
       this.retryAt = now + 6000;
       this.pending = randomUUID();
       this.pendingSampleAt = now;
       event = {
         type: "alert",
-        event: inventory.targets.length ? "appliance_overload" : "protected_overload",
+        event:
+          inventory.targets.length || inventory.downgrades.length
+            ? "appliance_overload"
+            : "protected_overload",
         payload: {
           episodeId: this.pending,
           sampledAt: now,
@@ -269,15 +311,32 @@ export class ApplianceBank {
       this.catalog(),
       applicableStrategy(this.strategy(), this.pendingSampleAt),
     );
-    if (!plan.targets.length || planKey !== plan.targets.join(",")) return false;
-    const labels = [];
+    if ((!plan.targets.length && !plan.downgrades.length) || planKey !== planSignature(plan))
+      return false;
+    const shedLabels: string[] = [];
+    const downLabels: string[] = [];
+    for (const item of plan.downgrades) {
+      const unit = this.units.find((candidate) => candidate.key === item.key);
+      if (!unit) continue;
+      unit.watts = item.toWatts;
+      this.updateUsage(unit, now);
+      downLabels.push(`${unit.model.label} #${unit.key} 降至 ${item.toWatts} W`);
+    }
     for (const unit of this.units)
       if (plan.targets.includes(unit.key)) {
         unit.on = false;
+        unit.instanceId = randomUUID();
         this.updateUsage(unit, now);
-        labels.push(unit.model.label + " #" + unit.key);
+        shedLabels.push(unit.model.label + " #" + unit.key);
       }
-    this.decision = "持续超限，按供电优先级已停用 " + labels.join("、");
+    this.decision = [
+      downLabels.length ? "持续超限，已降档 " + downLabels.join("、") : "",
+      shedLabels.length
+        ? (downLabels.length ? "已停用 " : "持续超限，按供电优先级已停用 ") + shedLabels.join("、")
+        : "",
+    ]
+      .filter(Boolean)
+      .join("；");
     this.verification = {
       episodeId: this.pending,
       commandId,

@@ -15,6 +15,7 @@ import {
 } from "./power-knowledge";
 import {
   applicableStrategy,
+  powerStrategyRevision,
   readPowerStrategy,
   type SavedStrategy,
   type Strategy,
@@ -71,6 +72,10 @@ function summarizePlan(plan: ReturnType<typeof inferPower>, loads: readonly Powe
     projectedWatts: plan.projected,
     reservedWatts: plan.reserved,
     targets: plan.targets.map((key) => ({ key, label: labels.get(key) ?? key })),
+    downgrades: plan.downgrades.map((item) => ({
+      ...item,
+      label: labels.get(item.key) ?? item.key,
+    })),
     policyVersion: plan.strategyVersion,
   };
 }
@@ -86,6 +91,7 @@ function simulateSchedule(
   catalog: PowerCatalog,
   now: number,
   strategy?: SavedStrategy,
+  extraProtected: readonly string[] = [],
 ) {
   let offset = 0;
   const intervals = pending.map((load) => {
@@ -95,20 +101,33 @@ function simulateSchedule(
     return { start, end, load };
   });
   const end = Math.max(...intervals.map((item) => item.end));
-  const boundaries = [...new Set(intervals.flatMap((item) => [item.start, item.end]))].sort(
-    (a, b) => a - b,
-  );
+  const changePoints = new Set(intervals.flatMap((item) => [item.start, item.end]));
+  if (strategy?.window) {
+    // Strategy windows are specified to the minute in Asia/Shanghai time.
+    let previous = applicableStrategy(strategy, now);
+    for (let next = MINUTE - (now % MINUTE); next < end * MINUTE; next += MINUTE) {
+      const active = applicableStrategy(strategy, now + next);
+      if (previous !== active) changePoints.add(next / MINUTE);
+      previous = active;
+    }
+  }
+  const boundaries = [...changePoints].sort((a, b) => a - b);
   const phases = boundaries.slice(0, -1).map((start, index) => {
     const running = intervals
       .filter((item) => item.start <= start && start < item.end)
       .map((item) => item.load);
     const loads = [...base, ...running];
-    const plan = inferPower(
-      loads,
-      true,
-      catalog,
-      applicableStrategy(strategy, now + start * MINUTE),
-    );
+    const active = applicableStrategy(strategy, Math.round(now + start * MINUTE));
+    const effective = extraProtected.length
+      ? {
+          name: "Simulation protections",
+          preferShedModelIds: active?.preferShedModelIds ?? [],
+          window: null,
+          ...active,
+          protectedModelIds: [...(active?.protectedModelIds ?? []), ...extraProtected],
+        }
+      : active;
+    const plan = inferPower(loads, true, catalog, effective);
     return {
       start,
       end: boundaries[index + 1],
@@ -133,6 +152,7 @@ export function compareSchedules(
   catalog: PowerCatalog,
   now: number,
   strategy?: SavedStrategy,
+  extraProtected: readonly string[] = [],
 ) {
   const count = proposed.reduce((total, row) => total + row.count, base.length);
   if (count > MAX_POWER_SOCKETS) throw new PowerAnalysisError("POWER_SIMULATION_SOCKET_LIMIT");
@@ -149,8 +169,8 @@ export function compareSchedules(
     }));
   });
   return {
-    simultaneous: simulateSchedule(base, pending, false, catalog, now, strategy),
-    staggered: simulateSchedule(base, pending, true, catalog, now, strategy),
+    simultaneous: simulateSchedule(base, pending, false, catalog, now, strategy, extraProtected),
+    staggered: simulateSchedule(base, pending, true, catalog, now, strategy, extraProtected),
   };
 }
 
@@ -178,7 +198,7 @@ export class PowerIntelligence {
       .get();
   }
 
-  private decisions(deviceId: string, start: number) {
+  private decisions(deviceId: string, start: number, end: number) {
     return this.handle.db
       .select()
       .from(deviceEvents)
@@ -189,6 +209,7 @@ export class PowerIntelligence {
           eq(deviceEvents.type, "device_event"),
           inArray(deviceEvents.summary, POWER_EVENTS),
           gte(deviceEvents.occurredAt, start),
+          lt(deviceEvents.occurredAt, end),
         ),
       )
       .orderBy(desc(deviceEvents.id))
@@ -198,7 +219,7 @@ export class PowerIntelligence {
 
   incidents(deviceId: string, hours: number, now = Date.now()) {
     const start = now - hours * HOUR;
-    const events = this.decisions(deviceId, start);
+    const events = this.decisions(deviceId, start, now);
     const commands = this.devices.listRecentCommandsInProduct(DORM_PRODUCT, deviceId, 500);
     const catalog = this.catalog();
     const labels = new Map(catalog.appliances.map((item) => [item.id, item.label]));
@@ -226,12 +247,25 @@ export class PowerIntelligence {
         : undefined;
       const audit = command?.status === "completed" ? audits.get(command.id) : undefined;
       const verification = audit?.episodeId === episodeId && audit ? audit : undefined;
-      const sample = powerLoadRows.safeParse(payload?.loads);
+      const supplied = powerLoadRows.safeParse(payload?.loads);
+      const nearby =
+        !supplied.success && decision ? this.sample(deviceId, event.occurredAt + 1) : undefined;
+      const nearbyValues = record(record(nearby?.detail)?.values);
+      const legacy =
+        nearby &&
+        event.occurredAt - nearby.occurredAt <= 2000 &&
+        nearbyValues?.totalPowerW === decision?.total
+          ? powerLoadRows.safeParse(record(nearbyValues?.inventory)?.units)
+          : undefined;
+      const sample = supplied.success ? supplied : (legacy ?? supplied);
       const reason = record(decision?.explanation);
       const candidates = z
         .array(z.object({ key: z.string(), model: z.string(), watts: z.number() }))
         .safeParse(decision?.candidates);
       const targets = z.array(z.string()).safeParse(decision?.targets);
+      const reductions = z
+        .array(z.object({ key: z.string(), toWatts: z.number() }))
+        .safeParse(decision?.downgrades);
       const selected =
         candidates.success && targets.success
           ? candidates.data
@@ -272,8 +306,10 @@ export class PowerIntelligence {
           reason: reason?.reason ?? payload?.code,
           knowledgeIds: reason?.knowledgeIds,
           selected,
+          reductions: reductions.success ? reductions.data : [],
           newLoads,
           sample: sample.success ? sample.data : null,
+          sampleEventId: !supplied.success && sample.success ? nearby?.id : undefined,
           command: command
             ? { id: command.id, status: command.status, errorCode: command.errorCode }
             : null,
@@ -291,6 +327,21 @@ export class PowerIntelligence {
     return { start, end: now, truncated: events.length === 500, items };
   }
 
+  switchLoads(deviceId: string) {
+    const device = this.devices.getDeviceInProduct(DORM_PRODUCT, deviceId);
+    const rows = powerLoadRows.safeParse(record(record(device?.reportedState)?.inventory)?.units);
+    if (
+      !rows.success ||
+      device?.status !== "online" ||
+      !device.lastSeenAt ||
+      Date.now() - device.lastSeenAt > DORM_TELEMETRY_TIMEOUT_MS
+    )
+      throw new PowerAnalysisError("POWER_TELEMETRY_STALE", 409);
+    const loads = resolvePowerLoads(rows.data, this.catalog());
+    if (!loads) throw new PowerAnalysisError("POWER_RISK_SAMPLE_INVALID");
+    return loads;
+  }
+
   diagnose(deviceId: string, hours: number, episodeId?: string) {
     const now = Date.now();
     const history = this.incidents(deviceId, hours, now);
@@ -305,8 +356,44 @@ export class PowerIntelligence {
     const incident = episodeId
       ? history.items.find((item) => item.episodeId === episodeId)
       : history.items[0];
+    // Re-evaluate only confirmed events. Never modify the active policy here.
+    const current = readPowerStrategy(this.handle, deviceId);
+    const catalog = this.catalog();
+    let compared = 0;
+    let avoided = 0;
+    const examples: number[] = [];
+    if (!current?.allowDowngrade) {
+      const candidate: Strategy = {
+        name: "adaptive-preview",
+        window: current?.window ?? null,
+        protectedModelIds: current?.protectedModelIds ?? [],
+        preferShedModelIds: current?.preferShedModelIds ?? [],
+        allowDowngrade: true,
+      };
+      for (const item of history.items) {
+        if (
+          item.verification?.status !== "verified" ||
+          !item.sample ||
+          !applicableStrategy(candidate, item.at)
+        )
+          continue;
+        const loads = resolvePowerLoads(item.sample, catalog);
+        if (!loads) continue;
+        const base = inferPower(loads, true, catalog, current);
+        if (!base.targets.length) continue;
+        const alternative = inferPower(loads, true, catalog, candidate);
+        if (alternative.projected > alternative.budget) continue;
+        compared++;
+        const saved = base.targets.length - alternative.targets.length;
+        if (saved > 0) {
+          avoided += saved;
+          if (examples.length < 3) examples.push(item.eventId);
+        }
+      }
+    }
     return {
       ...history,
+      downgradePreview: avoided ? { compared, avoided, examples } : null,
       items: undefined,
       incident: incident ?? null,
       nodeStatus: device?.status ?? "unknown",
@@ -315,7 +402,7 @@ export class PowerIntelligence {
     };
   }
 
-  simulate(deviceId: string, proposed: ProposedLoads) {
+  simulate(deviceId: string, proposed: ProposedLoads, extraProtected: readonly string[] = []) {
     const now = Date.now();
     const device = this.devices.getDeviceInProduct(DORM_PRODUCT, deviceId);
     const rows = powerLoadRows.safeParse(record(record(device?.reportedState)?.inventory)?.units);
@@ -329,12 +416,22 @@ export class PowerIntelligence {
       throw new PowerAnalysisError("POWER_ANALYSIS_FRESH_INVENTORY_REQUIRED", 409);
     }
     const catalog = this.catalog();
+    if (extraProtected.some((id) => !findAppliance(id, catalog)))
+      throw new PowerAnalysisError("POWER_ANALYSIS_MODEL_UNKNOWN");
     const base = resolvePowerLoads(rows.data, catalog);
     if (!base) throw new PowerAnalysisError("POWER_ANALYSIS_INVALID_INVENTORY");
     return {
       snapshotAt: device.lastSeenAt,
       baselineWatts: base.reduce((sum, row) => sum + (row.on ? row.watts : 0), 0),
-      ...compareSchedules(base, proposed, catalog, now, readPowerStrategy(this.handle, deviceId)),
+      extraProtected: extraProtected.map((id) => findAppliance(id, catalog)?.label ?? id),
+      ...compareSchedules(
+        base,
+        proposed,
+        catalog,
+        now,
+        readPowerStrategy(this.handle, deviceId),
+        extraProtected,
+      ),
     };
   }
 
@@ -415,16 +512,38 @@ export class PowerIntelligence {
       skipped: history.items.length - rows.length,
       rows,
       currentVersion: current?.version ?? null,
+      reviewRevision: powerStrategyRevision(this.handle, deviceId),
     };
   }
 
   report(deviceId: string, hours: number) {
     const history = this.incidents(deviceId, hours);
     const counts: Record<string, number> = {};
+    const issues = new Map<string, { count: number; eventIds: number[] }>();
     for (const incident of history.items) {
       const status = incident.verification?.status ?? incident.command?.status ?? incident.event;
       if (typeof status === "string") counts[status] = (counts[status] ?? 0) + 1;
+      const issue =
+        incident.command?.errorCode ||
+        (status === "mismatch" ||
+        status === "interrupted" ||
+        status === "timeout" ||
+        status === "failed"
+          ? status
+          : undefined);
+      if (issue) {
+        const previous = issues.get(issue);
+        issues.set(issue, {
+          count: (previous?.count ?? 0) + 1,
+          eventIds: [...(previous?.eventIds ?? []), incident.eventId],
+        });
+      }
     }
-    return { ...history, counts, items: history.items.map(({ sample: _, ...item }) => item) };
+    return {
+      ...history,
+      counts,
+      issues: [...issues].map(([code, issue]) => ({ code, ...issue })),
+      items: history.items.map(({ sample: _, ...item }) => item),
+    };
   }
 }

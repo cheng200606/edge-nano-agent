@@ -60,6 +60,7 @@ button { cursor: pointer; }
 
 .brand { display: flex; align-items: center; gap: 10px; padding: 4px 6px 12px; }
 .brand-mark {
+  flex: 0 0 36px;
   display: grid;
   place-items: center;
   width: 36px; height: 36px;
@@ -70,7 +71,8 @@ button { cursor: pointer; }
   letter-spacing: 0.5px;
 }
 .brand-text { display: flex; flex-direction: column; line-height: 1.2; }
-.brand-text span { color: var(--muted); font-size: 12px; }
+.brand-text strong { font-size: 14px; line-height: 1.35; text-wrap: balance; }
+.brand-text span { margin-top: 3px; color: var(--muted); font-size: 12px; }
 
 .nav { display: flex; flex-direction: column; gap: 2px; overflow: auto; }
 .nav a {
@@ -230,7 +232,7 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .login-view { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
 .login-card { width: min(400px, 92vw); background: var(--panel); border: 1px solid var(--border); border-radius: 16px; padding: 28px; box-shadow: var(--shadow); }
-.login-card h1 { margin: 0 0 6px; font-size: 20px; }
+.login-card h1 { margin: 0 0 6px; font-size: 20px; text-wrap: balance; }
 .login-card p { margin: 0 0 20px; color: var(--muted); font-size: 13px; }
 
 .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; vertical-align: -2px; }
@@ -631,6 +633,22 @@ html[data-theme="dark"] .dorm-console {
 .power-table th { background: var(--panel-2); }
 .power-table td:first-child { font-weight: 600; }
 .power-table:focus-visible { outline-offset: -2px; }
+.power-intel-result { min-width: 0; overflow-wrap: anywhere; }
+.power-intel-result:empty { display: none; }
+.power-intel-result > * + * { margin-top: 10px; }
+.power-intel-answer { padding: 10px 12px; border-radius: 8px; background: var(--power-soft); white-space: pre-wrap; }
+.power-intel-list { display: grid; gap: 8px; padding: 0; list-style: none; }
+.power-intel-list li, .power-intel-comparison > div { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.power-intel-list p { margin-top: 4px; }
+.power-intel-comparison ul { margin: 6px 0 0; padding-left: 19px; }
+.power-intel-peak { color: var(--power-accent); font-size: 24px; font-weight: 700; }
+.power-intel-load { display: grid; grid-template-columns: minmax(125px, 2fr) 1fr 1fr auto; gap: 8px; align-items: end; margin-bottom: 8px; }
+.power-intel-load button { white-space: nowrap; }
+.power-intel-options { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+@media (max-width: 760px) {
+  .power-intel-load { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .power-intel-load button { justify-self: start; }
+}
 .dorm-console .panel-head { flex-wrap: wrap; }
 .dorm-console .panel-actions { justify-content: flex-start; }
 .dorm-console .panel-actions select { min-width: 0; max-width: 210px; }
@@ -667,4 +685,23 @@ html[data-theme="dark"] .dorm-console {
   .dorm-meters { gap: 6px; }
   .dorm-meters b { font-size: clamp(17px, 4vw, 23px); }
   .dorm-meters small { font-size: 10px; }
+}
+
+[data-switch-status]:empty { display: none; }
+[data-switch-status] { margin: 8px 0; color: var(--text); font-size: 13px; }
+[data-inventory] .power-table th:last-child, [data-inventory] .power-table td:last-child {
+  position: sticky; right: 0; background: var(--panel); text-align: center;
+}
+button.power-toggle { border: 0; color: white; background: #ac3434; border-radius: 7px; padding: 7px 13px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+button.power-toggle[data-power="on"] { background: #08745b; }
+button.power-toggle:hover { filter: brightness(1.1); }
+button.power-toggle:disabled { opacity: .55; cursor: not-allowed; }
+
+#new-scene { white-space: nowrap; }
+#new-scene[hidden] { display: none; }
+#creation-form textarea { min-width: 0; width: 100%; resize: vertical; }
+#creation-form .row { flex-wrap: wrap; }
+.topbar-right:has(#new-scene:not([hidden])) { flex-wrap: wrap; }
+@media (max-width: 950px) {
+  .topbar:has(#new-scene:not([hidden])) { flex-direction: column; align-items: flex-start; }
 }

@@ -11,6 +11,7 @@ import {
   POWER_KNOWLEDGE,
   type PowerCatalog,
   type PowerLoad,
+  planSignature,
 } from "./power-knowledge";
 import { applicableStrategy, type SavedStrategy } from "./power-strategy";
 
@@ -111,10 +112,11 @@ export function evaluatePowerEvent(
   event: DeviceEventData,
   catalog: PowerCatalog = POWER_KNOWLEDGE,
   strategy?: SavedStrategy,
+  scenes = POWER_SCENES,
 ): DeviceEventData {
   if (
     productId !== DORM_PRODUCT ||
-    !POWER_SCENES.some((scene) => scene.deviceId === deviceId) ||
+    !scenes.some((scene) => scene.deviceId === deviceId) ||
     (event.eventName !== "appliance_overload" && event.eventName !== "protected_overload")
   )
     return event;
@@ -137,7 +139,7 @@ export function evaluatePowerEvent(
   const reasoning = inferPower(resolved, true, catalog, applicableStrategy(strategy, sampledAt));
   return {
     eventName:
-      reasoning.outcome === "shed"
+      reasoning.outcome === "shed" || reasoning.outcome === "downgrade"
         ? "appliance_overload"
         : reasoning.outcome === "manual"
           ? "protected_overload"
@@ -148,7 +150,7 @@ export function evaluatePowerEvent(
       sampledAt,
       totalPowerW: reasoning.total,
       executionSite: "edge-gateway",
-      planKey: reasoning.targets.join(","),
+      planKey: planSignature(reasoning),
       loads,
       reasoning,
     },

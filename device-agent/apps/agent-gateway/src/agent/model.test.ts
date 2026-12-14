@@ -341,3 +341,86 @@ describe("provider=openai 的真实 HTTP 路径", () => {
     expect(failServer.requests[0]?.authorization).toBe(`Bearer ${API_KEY}`);
   });
 });
+
+test("DeepSeek uses official host and an explicit non-thinking streaming tool request", async () => {
+  const fake = startFakeOpenAI("stream");
+  try {
+    const cfg: ModelConfig = {
+      ...buildModelConfig("https://invalid.example"),
+      provider: "deepseek",
+      model: "",
+    };
+    const model = resolveAgentModel(cfg);
+    expect(model.baseUrl).toBe("https://api.deepseek.com");
+    expect(model.id).toBe("deepseek-flash");
+    const send = createAgentStreamFn(cfg);
+    const turn = makeTurn(cfg, (descriptor, context, options) =>
+      send({ ...descriptor, baseUrl: fake.baseUrl }, context, options),
+    );
+    const result = await turn.runTurn({ sessionId: "deepseek-test", message: USER_MESSAGE });
+    expect(result.status).toBe("completed");
+    expect(result.text).toBe(REPLY);
+    const req = fake.requests[0];
+    expect(req.authorization).toBe("Bearer " + API_KEY);
+    expect(req.body).toMatchObject({
+      model: "deepseek-flash",
+      stream: true,
+      thinking: { type: "disabled" },
+    });
+    expect(req.body).not.toHaveProperty("store");
+  } finally {
+    fake.stop();
+  }
+});
+
+test("free GLM preset pins the Flash model, sends streamed tools and never uses an override host", async () => {
+  const fake = startFakeOpenAI("stream");
+  try {
+    const cfg: ModelConfig = {
+      ...buildModelConfig("https://invalid.example"),
+      provider: "zhipu",
+      model: "glm-4.7",
+    };
+    const model = resolveAgentModel(cfg);
+    expect(model.baseUrl).toBe("https://open.bigmodel.cn/api/paas/v4");
+    expect(model.id).toBe("glm-4.7-flash");
+    const send = createAgentStreamFn(cfg);
+    const turn = makeTurn(cfg, (descriptor, context, options) =>
+      send({ ...descriptor, baseUrl: fake.baseUrl }, context, options),
+    );
+    const result = await turn.runTurn({ sessionId: "glm-test", message: USER_MESSAGE });
+    expect(result.text).toBe(REPLY);
+    expect(fake.requests[0].body).toMatchObject({
+      model: "glm-4.7-flash",
+      stream: true,
+      thinking: { type: "disabled" },
+    });
+    expect(fake.requests[0].authorization).toBe("Bearer " + API_KEY);
+  } finally {
+    fake.stop();
+  }
+});
+
+test("custom local and cloud stream using independent OpenAI-compatible settings", async () => {
+  for (const provider of ["custom-local", "custom-cloud"] as const) {
+    const fake = startFakeOpenAI("stream");
+    try {
+      const cfg: ModelConfig = {
+        ...buildModelConfig(provider === "custom-local" ? fake.baseUrl : "https://one.example/v1"),
+        provider,
+        apiKey: provider === "custom-local" ? "" : API_KEY,
+      };
+      expect(resolveAgentModel(cfg).baseUrl).toBe(cfg.baseUrl);
+      const send = createAgentStreamFn(cfg);
+      const turn = makeTurn(cfg, (descriptor, context, options) =>
+        send({ ...descriptor, baseUrl: fake.baseUrl }, context, options),
+      );
+      const result = await turn.runTurn({ sessionId: provider + "-test", message: USER_MESSAGE });
+      expect(result.text).toBe(REPLY);
+      expect(fake.requests[0].authorization).toBe("Bearer " + (cfg.apiKey || "local"));
+      expect(fake.requests[0].body).not.toHaveProperty("store");
+    } finally {
+      fake.stop();
+    }
+  }
+});

@@ -7,6 +7,7 @@ import {
   type ApplianceBank,
   INVENTORY_COMMAND,
   inventoryRule,
+  SWITCH_COMMAND,
 } from "../apps/agent-gateway/src/devices/appliance-bank";
 import {
   DORM_DEVICE,
@@ -31,6 +32,7 @@ import {
 import {
   POWER_KNOWLEDGE,
   type PowerCatalog,
+  planSignature,
   type queryPowerKnowledge,
 } from "../apps/agent-gateway/src/devices/power-knowledge";
 import type { SavedStrategy } from "../apps/agent-gateway/src/devices/power-strategy";
@@ -128,7 +130,7 @@ async function verifyInventory(
     assert.equal(row?.status, "completed");
     assert.deepEqual(row.input, {
       episodeId: audit.episodeId,
-      planKey: audit.plan.targets.join(","),
+      planKey: planSignature(audit.plan),
     });
     assert.ok(isRecord(row.response) && row.response.episodeId === audit.episodeId);
     assert.equal(inventory?.totalPowerW, after);
@@ -443,9 +445,14 @@ async function main(): Promise<void> {
   process.env.DEVICE_AGENT_CONSOLE_PASSWORD = password;
   const working = join(import.meta.dir, "..", ".device_agent");
   await mkdir(working, { recursive: true });
+  const inventoryMode = edgeOnly || process.argv.includes("--appliances");
+  const interactive = inventoryMode && !edgeOnly && !verifying;
+  const demoName = "power-demo-" + Number(process.env.DORM_HTTP_PORT ?? 3107);
   const home = sync
     ? (process.env.DORM_EDGE_HOME ?? join(working, "power-edges", sync.edgeId))
-    : await mkdtemp(join(working, "dorm-"));
+    : interactive
+      ? join(working, demoName)
+      : await mkdtemp(join(working, "dorm-"));
   await mkdir(home, { recursive: true });
   await writeFile(
     join(home, "config.json"),
@@ -453,12 +460,22 @@ async function main(): Promise<void> {
       cloud: { instanceId: sync?.edgeId ?? `dorm-${crypto.randomUUID()}` },
       mqtt: { brokerUrl: broker.href },
       logging: { console: false },
+      ...(interactive
+        ? {
+            models: {
+              agent: {
+                provider: "zhipu",
+                model: "glm-4.7-flash",
+                baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+              },
+            },
+          }
+        : {}),
     }),
-    { flag: "wx" },
+    { flag: "wx", mode: 0o600 },
   ).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "EEXIST") throw error;
   });
-  const inventoryMode = edgeOnly || process.argv.includes("--appliances");
   let catalog: () => PowerCatalog = () => POWER_KNOWLEDGE;
   let strategy: (deviceId: string) => SavedStrategy | undefined = () => undefined;
   const sims = edgeOnly
@@ -474,7 +491,25 @@ async function main(): Promise<void> {
       );
   const sim = sims[0];
   let modelCalls = 0;
+  let live = false;
   const gw = await startGateway({
+    demoBrokerUrl: interactive ? broker.href : undefined,
+    managedDemoMqtt: interactive && process.env.POWER_COMBINED_DEMO === "1",
+    databasePath: interactive ? join(working, demoName + ".sqlite") : undefined,
+    startPowerScene: interactive
+      ? (scene, template) => {
+          const simulator = makePowerSimulator(
+            broker,
+            scene,
+            true,
+            () => catalog(),
+            () => strategy(scene.deviceId),
+            template,
+          );
+          sims.push(simulator);
+          if (live) simulator.start();
+        }
+      : undefined,
     home,
     port: verifying ? 0 : Number(process.env.DORM_HTTP_PORT ?? 3107),
     enableSimulator: false,
@@ -504,6 +539,13 @@ async function main(): Promise<void> {
       ? {
           ...dormSpec,
           commands: {
+            [SWITCH_COMMAND]: {
+              parameters: {
+                key: { type: "string", required: true },
+                instanceId: { type: "string", required: true },
+                power: { type: "string", required: true },
+              },
+            },
             [INVENTORY_COMMAND]: {
               parameters: {
                 episodeId: { type: "string", required: true },
@@ -524,7 +566,7 @@ async function main(): Promise<void> {
       await api("/api/products", { id: DORM_PRODUCT, name: dormSpec.name, deviceSpec: spec });
     }
     for (const workflow of inventoryMode ? [inventoryRule] : POWER_SCENES.flatMap(sceneWorkflows)) {
-      if (edgeOnly) {
+      if (edgeOnly || interactive) {
         const route = new URL(`/api/workflows/${workflow.id}`, gw.server.url);
         const response = await fetch(route, {
           headers: { cookie: await loginConsole(gw.server.url, password, username) },
@@ -545,7 +587,34 @@ async function main(): Promise<void> {
       );
     }
     for (const simulator of sims) simulator.start();
+    live = true;
     print(`Run data: ${home}`);
+    if (interactive) {
+      const agent = gw.config.models.agent;
+      print(`Agent: ${agent.provider} / ${agent.model || "default"}`);
+      if (agent.provider === "zhipu" && !agent.apiKey.trim() && !process.env.ZHIPU_API_KEY?.trim())
+        print(
+          "ZHIPU_API_KEY_REQUIRED: configure the key in Settings. Local monitoring and automation remain active.",
+        );
+      if (agent.provider === "ollama") {
+        const tags = await fetch("http://127.0.0.1:11434/api/tags", {
+          signal: AbortSignal.timeout(1500),
+          redirect: "error",
+        })
+          .then(async (r) => (await r.json()) as { models?: { name: string }[] })
+          .catch(() => null);
+        if (!tags?.models?.some((m) => m.name === agent.model))
+          print(
+            "LOCAL_MODEL_UNAVAILABLE: run ollama pull qwen3:4b-instruct. Monitoring and automatic shedding remain active.",
+          );
+      }
+      if (
+        agent.provider === "deepseek" &&
+        !agent.apiKey.trim() &&
+        !process.env.DEEPSEEK_API_KEY?.trim()
+      )
+        print("DEEPSEEK_API_KEY_REQUIRED: configure the key in Settings and restart.");
+    }
     if (inventoryMode && verifying) {
       await verifyInventory(gw, sim, api);
       assert.equal(modelCalls, 0);
@@ -594,15 +663,26 @@ async function main(): Promise<void> {
       if (!inventoryMode) print("附加支路启动时关闭。输入 restore 建立 500 W 正常场景。");
       if (inventoryMode) {
         if (edgeOnly) print("在另一个项目终端运行 bun run power:device。");
-        print("运行 bun run socket dorm-301 plug heater 模拟插入加热器。输入 quit 退出。");
-        const lines = createInterface({ input: process.stdin, terminal: false });
-        process.once("SIGINT", () => lines.close());
-        process.once("SIGTERM", () => lines.close());
-        for await (const line of lines)
-          if (line.trim() === "quit") {
-            lines.close();
-            break;
-          }
+        if (process.env.POWER_COMBINED_DEMO === "1") {
+          print("请打开 Power panel 完整链接模拟设备接入。输入 quit 退出。");
+        } else print("运行 bun run socket dorm-301 plug heater 模拟插入加热器。输入 quit 退出。");
+        if (process.stdin.isTTY) {
+          const lines = createInterface({ input: process.stdin, terminal: false });
+          process.once("SIGINT", () => lines.close());
+          process.once("SIGTERM", () => lines.close());
+          for await (const line of lines)
+            if (line.trim() === "quit") {
+              lines.close();
+              break;
+            }
+        } else {
+          // 后台/CI 里 stdin 直接 EOF：不能立刻退出，否则演示刚启动就关掉。
+          // 交互终端走上面的 readline；非 TTY 只等信号，保证能用进程守护方式启动。
+          await new Promise<void>((resolve) => {
+            process.once("SIGINT", resolve);
+            process.once("SIGTERM", resolve);
+          });
+        }
       } else await interact(gw, sim, api);
     }
   } finally {

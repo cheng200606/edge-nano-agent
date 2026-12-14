@@ -20,12 +20,18 @@ param(
   [ValidateSet('start', 'stop', 'status', 'restart')]
   [string]$Action = 'status',
 
-  [string]$MosquittoDir = $(if ($env:MOSQUITTO_DIR) { $env:MOSQUITTO_DIR } else { 'D:\dsh\bianyuan\mosquitto' }),
+  [string]$MosquittoDir = $(if ($env:MOSQUITTO_DIR) { $env:MOSQUITTO_DIR } else { '' }),
   [int]$Port = 1884
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+if (-not $MosquittoDir) {
+  $MosquittoDir = Join-Path $root '.device_agent\mosquitto-portable'
+  if (-not (Test-Path -LiteralPath (Join-Path $MosquittoDir 'mosquitto.exe'))) {
+    $MosquittoDir = 'D:\dsh\bianyuan\mosquitto'
+  }
+}
 $exe = Join-Path $MosquittoDir 'mosquitto.exe'
 $conf = Join-Path $root 'config\mosquitto.conf'
 $stateDir = Join-Path $root '.device_agent'
@@ -37,7 +43,9 @@ function Get-BrokerProcess {
   if (-not (Test-Path -LiteralPath $pidFile)) { return $null }
   $savedId = (Get-Content -LiteralPath $pidFile -Raw).Trim()
   if (-not $savedId) { return $null }
-  return Get-Process -Id ([int]$savedId) -ErrorAction SilentlyContinue
+  $process = Get-Process -Id ([int]$savedId) -ErrorAction SilentlyContinue
+  if ($process -and $process.Path -eq $exe) { return $process }
+  return $null
 }
 
 function Test-PortBusy {
@@ -61,22 +69,13 @@ function Start-Broker {
   New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
   New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 
-  # Launching a long-lived broker as a plain child process is not enough:
-  # many automation hosts wait for the whole process tree to exit. Use WMI
-  # Win32_Process.Create so the broker is owned by the WMI provider and fully
-  # detached from this script's process tree.
-  $cmdLine = 'cmd.exe /c ""' + $exe + '" -c "' + $conf + '" -v > "' + $logFile + '" 2>&1"'
-  $created = Invoke-CimMethod -ClassName Win32_Process -MethodName Create `
-    -Arguments @{ CommandLine = $cmdLine; CurrentDirectory = $root }
-  if ($created.ReturnValue -ne 0) {
-    throw "Win32_Process.Create failed with $($created.ReturnValue)"
-  }
-  $procId = [int]$created.ProcessId
+  $proc = Start-Process -FilePath $exe -ArgumentList '-c', 'config\mosquitto.conf', '-v' -WorkingDirectory $root -WindowStyle Hidden -RedirectStandardOutput $logFile -RedirectStandardError "$logFile.err" -PassThru
+  $procId = $proc.Id
   Set-Content -LiteralPath $pidFile -Value $procId -Encoding ascii
   Start-Sleep -Milliseconds 1500
   $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue
   if ($null -eq $proc) {
-    Write-Output "broker failed to start; see $logFile"
+    throw "broker failed to start; see $logFile.err"
     return
   }
   Write-Output "mosquitto started: pid=$procId port=$Port"

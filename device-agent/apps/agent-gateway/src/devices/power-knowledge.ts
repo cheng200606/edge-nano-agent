@@ -20,6 +20,7 @@ const applianceProfiles = [
     priority: 1,
     protection: "essential",
     marker: "classroom-201",
+    minWatts: 160,
   },
   {
     id: "podium",
@@ -36,8 +37,17 @@ const applianceProfiles = [
     priority: 2,
     protection: "interruptible",
     marker: "charging-01",
+    minWatts: 300,
   },
-  { id: "fan", label: "循环扇", rated: 120, priority: 2, protection: "interruptible", marker: "" },
+  {
+    id: "fan",
+    label: "循环扇",
+    rated: 120,
+    priority: 2,
+    protection: "interruptible",
+    marker: "",
+    minWatts: 40,
+  },
   {
     id: "heater",
     label: "辅助加热器",
@@ -45,6 +55,7 @@ const applianceProfiles = [
     priority: 3,
     protection: "interruptible",
     marker: "",
+    minWatts: 250,
   },
 ] as const;
 
@@ -85,7 +96,7 @@ const rules = {
     id: "rule.minimum-impact",
     category: "rule",
     description:
-      "Among feasible sets, minimize higher-priority outages, then outage count, then released power.",
+      "Among feasible sets, minimize higher-priority outages, then outage count, honor preferred cuts, then minimize released watts and adjustments.",
   },
   feasibility: {
     id: "constraint.recovery-budget",
@@ -122,6 +133,12 @@ export interface ApplianceModel {
   deviceKind?: string;
   evidence?: { identity: string; protocol: string; rated: string };
   deviceSpec?: DeviceSpec;
+  /**
+   * 可调下限（瓦）。省略表示该设备只能通断、不能降档。
+   * 有值时表示"降档运行"合法：保持供电，把功率压到 `minWatts..rated` 之间，
+   * 这是限电的首选手段，切除只在降档仍不足以回到预算时使用。
+   */
+  minWatts?: number;
 }
 
 export interface PowerCatalog {
@@ -189,34 +206,90 @@ export function inferPower(
   );
   const required = total >= limit ? total - budget : 0;
   const candidateWatts = candidates.reduce((sum, item) => sum + item.watts, 0);
-  let solution:
-    | { targets: PowerLoad[]; important: number; preferredCount: number; released: number }
-    | undefined;
-  // A bank has at most 12 sockets, which bounds this search to 4095 nonempty subsets.
-  if (required > 0 && candidateWatts >= required) {
-    for (let mask = 1; mask < 2 ** candidates.length; mask++) {
-      const targets = candidates.filter((_, index) => mask & (1 << index));
-      const released = targets.reduce((sum, item) => sum + item.watts, 0);
-      if (released < required) continue;
-      const important = targets.filter(({ model }) => model.priority < 3).length;
-      const preferredCount = targets.filter(({ model }) => preferred.has(model.id)).length;
-      if (
-        !solution ||
-        important < solution.important ||
-        (important === solution.important &&
-          (targets.length < solution.targets.length ||
-            (targets.length === solution.targets.length &&
-              (preferredCount > solution.preferredCount ||
-                (preferredCount === solution.preferredCount && released < solution.released)))))
-      ) {
-        solution = { targets, important, preferredCount, released };
+
+  // Explore mutually exclusive actions per socket. Stop as soon as a branch
+  // meets the budget: every further action would only increase disruption.
+  const targets: string[] = [];
+  const downgrades: { key: string; toWatts: number }[] = [];
+  type Choice = {
+    important: number;
+    preferredCount: number;
+    released: number;
+    targets: string[];
+    downs: typeof downgrades;
+  };
+  let solution: Choice | undefined;
+  function search(
+    index: number,
+    remaining: number,
+    released: number,
+    important: number,
+    preferredCount: number,
+  ) {
+    const best = solution;
+    if (
+      released + remaining < required ||
+      (best &&
+        (important > best.important ||
+          (important === best.important && targets.length > best.targets.length)))
+    )
+      return;
+    if (released >= required) {
+      if (best && important === best.important && targets.length === best.targets.length) {
+        if (preferredCount < best.preferredCount) return;
+        if (
+          preferredCount === best.preferredCount &&
+          (released > best.released ||
+            (released === best.released && downgrades.length >= best.downs.length))
+        )
+          return;
       }
+      solution = {
+        important,
+        preferredCount,
+        released,
+        targets: [...targets].reverse(),
+        downs: [...downgrades].reverse(),
+      };
+      return;
     }
+    const item = candidates[candidates.length - 1 - index];
+    if (!item) return;
+    const { key, watts, model } = item;
+    const rest = remaining - watts;
+    search(index + 1, rest, released, important, preferredCount);
+    if (strategy?.allowDowngrade && model.minWatts !== undefined && model.minWatts < watts) {
+      downgrades.push({ key, toWatts: model.minWatts });
+      search(index + 1, rest, released + watts - model.minWatts, important, preferredCount);
+      downgrades.pop();
+    }
+    targets.push(key);
+    search(
+      index + 1,
+      rest,
+      released + watts,
+      important + Number(model.priority < 3),
+      preferredCount + Number(preferred.has(model.id)),
+    );
+    targets.pop();
   }
+  if (required > 0 && candidates.length <= MAX_POWER_SOCKETS) search(0, candidateWatts, 0, 0, 0);
   const released = solution?.released ?? 0;
-  const targets = solution?.targets.map(({ key }) => key) ?? [];
+  if (solution) {
+    targets.push(...solution.targets);
+    downgrades.push(...solution.downs);
+  }
+  const downgrade = downgrades.length > 0 && targets.length === 0;
   const outcome =
-    total < limit ? (total < warning ? "normal" : "warning") : solution ? "shed" : "manual";
+    total < limit
+      ? total < warning
+        ? "normal"
+        : "warning"
+      : downgrade
+        ? "downgrade"
+        : solution
+          ? "shed"
+          : "manual";
   return {
     knowledgeVersion: catalog.version,
     strategyVersion: strategy && "version" in strategy ? strategy.version : null,
@@ -241,6 +314,7 @@ export function inferPower(
       priority: model.priority,
     })),
     targets,
+    downgrades,
     outcome,
     explanation: {
       knowledgeIds: [
@@ -255,7 +329,7 @@ export function inferPower(
       reason:
         outcome === "manual"
           ? "INSUFFICIENT_ELIGIBLE_POWER"
-          : outcome === "shed"
+          : solution
             ? "MINIMUM_IMPACT_COMBINATION"
             : "BELOW_SHED_LIMIT",
       candidateWatts,
@@ -272,3 +346,17 @@ export function inferPower(
 }
 
 export type PowerReasoning = ReturnType<typeof inferPower>;
+
+/**
+ * 方案指纹：网关下发与设备执行必须对同一个方案达成一致。
+ *
+ * 无降档时恰好等于 `targets.join(",")`，与历史契约逐字节兼容；
+ * 有降档时追加 `|key:toWatts,...`，避免"切断集合相同但调功不同"被判为同一方案。
+ */
+export function planSignature(plan: {
+  targets: readonly string[];
+  downgrades?: readonly { key: string; toWatts: number }[];
+}): string {
+  const down = (plan.downgrades ?? []).map((item) => `${item.key}:${item.toWatts}`).join(",");
+  return down ? `${plan.targets.join(",")}|${down}` : plan.targets.join(",");
+}
