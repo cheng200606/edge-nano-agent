@@ -453,6 +453,7 @@ export function createWorkflowRoutes(
           // 否则控制台少两个开关，用户改了白名单也看不到效果。
           skills: deps.skills,
           timerManager: deps.timerManager,
+          a2a: deps.a2a,
           ...(deps.logDir ? { logDir: deps.logDir } : {}),
         });
         const workflowTools = createWorkflowTools({

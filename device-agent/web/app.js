@@ -34,7 +34,7 @@
     "/workspace/schedules": ["定时任务", "Cron / Interval / Once、修改、暂停与实时事件"],
     "/workspace/logs": ["运行日志", "JSONL 日志文件、尾部查看与下载"],
     "/workspace/settings": ["设置", "Agent 模型 / MQTT / 语音 / 权限（保存需重启）"],
-    "/workspace/a2a": ["A2A", "与其他 Agent 的协作（设计边界）"],
+    "/workspace/a2a": ["A2A", "与其他 Agent 的协作"],
     "/workspace/about": ["关于", "版本、健康检查与运行态诊断"],
   };
 
@@ -78,14 +78,16 @@
     timersSse: null,
     sseFeed: null,
     eventsSse: null,
-    eventFlushTimer: null,
+    chatController: null,
   };
   let pollTimer = null;
   let clockTimer = null;
   let chartTimer = null;
+  let chartVisibleHandler = null;
   let logTimer = null;
   let modalEl = null;
   let modalResolve = null;
+  let modalFocus = null;
 
   // ------------------------------------------------------------------ 基础工具
 
@@ -242,7 +244,7 @@
   }
 
   async function api(path, options = {}) {
-    const { body, headers, ...rest } = options;
+    const { body, headers, acceptDegradedHealth, ...rest } = options;
     const init = { credentials: "include", ...rest };
     if (body !== undefined) {
       if (typeof body === "string") {
@@ -268,7 +270,7 @@
         payload = text;
       }
     }
-    if (!res.ok) {
+    if (!res.ok && !(acceptDegradedHealth && res.status === 503 && payload?.checks)) {
       const bodyObject = payload && typeof payload === "object" ? payload : {};
       const details = bodyObject.details;
       const issues = normalizeIssues(
@@ -370,13 +372,17 @@
 
   function setTheme(theme) {
     document.documentElement.dataset.theme = theme;
-    localStorage.setItem(THEME_KEY, theme);
+    document.querySelector("#theme-toggle")?.setAttribute("aria-pressed", String(theme === "dark"));
   }
 
   function applyTheme() {
     const stored = localStorage.getItem(THEME_KEY);
     if (stored === "dark" || stored === "light") return setTheme(stored);
-    setTheme(window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    const preference = window.matchMedia("(prefers-color-scheme: dark)");
+    setTheme(preference.matches ? "dark" : "light");
+    preference.addEventListener("change", (event) => {
+      if (!localStorage.getItem(THEME_KEY)) setTheme(event.matches ? "dark" : "light");
+    });
   }
 
   function flash(node) {
@@ -401,16 +407,19 @@
 
   function openModal(options) {
     closeModal();
+    modalFocus = document.activeElement;
     const root = document.createElement("div");
     root.id = "modal";
     root.className = "modal";
-    root.innerHTML = `<div class="modal-card" style="--modal-w:${Number(options.width) || 780}px" role="dialog" aria-modal="true">
-      <div class="modal-head"><div class="modal-title"><h2>${esc(options.title || "")}</h2>${options.sub ? `<div class="sub">${esc(options.sub)}</div>` : ""}</div><button type="button" class="icon-btn" data-modal-close title="关闭（Esc）">✕</button></div>
+    root.innerHTML = `<div class="modal-card" style="--modal-w:${Number(options.width) || 780}px" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-head"><div class="modal-title"><h2 id="modal-title">${esc(options.title || "")}</h2>${options.sub ? `<div class="sub">${esc(options.sub)}</div>` : ""}</div><button type="button" class="icon-btn" data-modal-close title="关闭（Esc）">✕</button></div>
       <div class="modal-body">${options.body || ""}</div>
       ${options.footer ? `<div class="modal-foot">${options.footer}</div>` : ""}
     </div>`;
     document.body.appendChild(root);
     modalEl = root;
+    document.querySelector("#app").inert = true;
+    document.querySelector(".skip-link").inert = true;
     root.querySelectorAll("[data-modal-close]").forEach((node) => {
       node.addEventListener("click", () => closeModal());
     });
@@ -421,7 +430,7 @@
     const focusTarget =
       root.querySelector("[autofocus]") ||
       root.querySelector("input:not([type=hidden]):not([disabled]), textarea:not([disabled]), select:not([disabled])");
-    if (focusTarget) setTimeout(() => focusTarget.focus(), 20);
+    (focusTarget || root.querySelector("[data-modal-close]")).focus();
     return root;
   }
 
@@ -429,6 +438,10 @@
     if (!modalEl) return;
     modalEl.remove();
     modalEl = null;
+    document.querySelector("#app").inert = false;
+    document.querySelector(".skip-link").inert = false;
+    modalFocus?.focus();
+    modalFocus = null;
     if (modalResolve) {
       const resolve = modalResolve;
       modalResolve = null;
@@ -792,13 +805,16 @@
     root.id = "login-root";
     root.className = "login-view";
     const next = new URLSearchParams(location.search).get("next") || "/workspace/monitoring";
+    document.querySelector(".skip-link").hidden = true;
+    document.title = "登录 · Device Agent 控制台";
     root.innerHTML = `<form class="login-card" id="login-form">
+      <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="23" height="23" fill="currentColor"><path d="M14 1 3 14h8l-1 9 11-13h-8z"/></svg></span>
       <h1>多场景用电安全与限电自治系统<br>控制台</h1>
-      <p>登录后访问设备模型、设备、工作流与对话。会话 cookie 12 小时有效。</p>
+      <p>登录后访问设备模型、场景节点、工作流与对话。会话 cookie 12 小时有效。</p>
       <div class="form">
         <label class="field"><span>账号</span><input name="username" value="admin" autocomplete="username" required /></label>
         <label class="field"><span>口令</span><input name="password" type="password" autocomplete="current-password" required autofocus /></label>
-        <div id="login-error"></div>
+        <div id="login-error" role="alert"></div>
         <button class="primary" type="submit" id="login-submit">登录</button>
       </div>
     </form>`;
@@ -818,7 +834,13 @@
           method: "POST",
           body: { username: data.get("username"), password: data.get("password") },
         });
-        location.replace(next.startsWith("/") ? next : "/workspace/monitoring");
+        let destination;
+        try { destination = new URL(next, location.origin); } catch { /* 无效的回跳路径 */ }
+        location.replace(
+          destination?.origin === location.origin && Object.hasOwn(PAGES, destination.pathname)
+            ? destination.href
+            : "/workspace/monitoring",
+        );
       } catch (error) {
         errorNode.innerHTML = errorBox(error);
         submit.disabled = false;
@@ -837,9 +859,19 @@
     if (login) login.remove();
 
     document.querySelectorAll("#nav a").forEach((link) => {
-      link.classList.toggle("active", link.getAttribute("href") === location.pathname);
+      const active = link.getAttribute("href") === location.pathname;
+      link.classList.toggle("active", active);
+      if (active) {
+        link.setAttribute("aria-current", "page");
+        if (!bound || location.pathname !== link.closest("nav").dataset.path) {
+          link.scrollIntoView({ block: "nearest", inline: "nearest" });
+          link.closest("nav").dataset.path = location.pathname;
+        }
+      } else {
+        link.removeAttribute("aria-current");
+      }
     });
-    const page = PAGES[location.pathname] || PAGES["/workspace/monitoring"];
+    const page = Object.hasOwn(PAGES, location.pathname) ? PAGES[location.pathname] : PAGES["/workspace/monitoring"];
     document.querySelector("#page-title").textContent = page[0];
     document.querySelector("#page-sub").textContent = page[1];
     document.title = `${page[0]} · 多场景用电安全与限电自治系统控制台`;
@@ -848,11 +880,13 @@
     renderProductSelect();
     renderDeviceSelect();
     status("就绪");
-    if (clockTimer) clearInterval(clockTimer);
-    clockTimer = setInterval(() => {
+    if (clockTimer) return;
+    const updateClock = () => {
       const clock = document.querySelector("#status-clock");
       if (clock) clock.textContent = new Date().toLocaleTimeString("zh-CN", { hour12: false });
-    }, 1000);
+    };
+    updateClock();
+    clockTimer = setInterval(updateClock, 1000);
   }
 
   let bound = false;
@@ -862,7 +896,7 @@
 
     document.addEventListener("click", (event) => {
       const link = event.target.closest("a[href^='/workspace']");
-      if (!link || event.metaKey || event.ctrlKey || event.shiftKey || link.target === "_blank") return;
+      if (!link || event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || link.target === "_blank") return;
       event.preventDefault();
       navigate(link.getAttribute("href"));
     });
@@ -883,7 +917,9 @@
     });
 
     document.querySelector("#theme-toggle").addEventListener("click", () => {
-      setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+      const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      localStorage.setItem(THEME_KEY, theme);
+      setTheme(theme);
     });
 
     document.querySelector("#logout").addEventListener("click", async () => {
@@ -1113,6 +1149,8 @@
     const wrap = document.querySelector("#device-select-wrap");
     if (!select) return;
     const devices = Array.isArray(state.devices) ? state.devices : [];
+    const deviceCount = document.querySelector("#status-devices");
+    if (deviceCount) deviceCount.textContent = state.productId ? `设备：${devices.length}` : "设备：—";
     if (wrap) {
       wrap.hidden = false;
       wrap.querySelector("span").textContent = state.productId === "dorm-power" ? "场景节点" : "设备";
@@ -1162,13 +1200,13 @@
       clearInterval(chartTimer);
       chartTimer = null;
     }
+    if (chartVisibleHandler) {
+      document.removeEventListener("visibilitychange", chartVisibleHandler);
+      chartVisibleHandler = null;
+    }
     if (logTimer) {
       clearInterval(logTimer);
       logTimer = null;
-    }
-    if (state.timersSse) {
-      state.timersSse.stop();
-      state.timersSse = null;
     }
     if (state.sseFeed) {
       try {
@@ -1177,33 +1215,31 @@
         /* ignore */
       }
       state.sseFeed = null;
+      state.timersSse = null;
     }
-    if (state.eventsSse) {
-      state.eventsSse.close();
-      state.eventsSse = null;
-    }
-    if (state.eventFlushTimer) {
-      clearTimeout(state.eventFlushTimer);
-      state.eventFlushTimer = null;
-    }
+    stopEventStream();
+    state.chatController?.abort();
     closeModal();
-    if (!PAGES[location.pathname]) {
+    if (!Object.hasOwn(PAGES, location.pathname)) {
       history.replaceState(null, "", "/workspace/monitoring");
     }
     renderShell();
-    const view = document.querySelector("#view");
-    if (!view) return;
-    view.innerHTML = '<div class="empty"><span class="spinner"></span> 加载中…</div>';
-    const renderer = RENDERERS[location.pathname] || renderMonitoring;
+    const main = document.querySelector("#view");
+    const view = document.createElement("div");
+    view.className = "route-content";
+    view.innerHTML = '<div class="panel empty" role="status"><span class="spinner"></span> 加载中…</div>';
+    main.replaceChildren(view);
+    const renderer = RENDERERS[location.pathname];
     try {
       await renderer(view);
     } catch (error) {
-      view.innerHTML = errorBox(error);
+      if (view.isConnected) view.innerHTML = errorBox(error);
     }
   }
 
-  async function loadProducts() {
+  async function loadProducts(view) {
     const data = await api("/products");
+    if (view && !view.isConnected) return [];
     state.products = data.products || [];
     const stored = localStorage.getItem(PRODUCT_KEY);
     const found = state.products.find((product) => product.id === stored);
@@ -1212,13 +1248,15 @@
     return state.products;
   }
 
-  async function loadDevices() {
+  async function loadDevices(view) {
     if (!state.productId) {
       state.devices = [];
       renderDeviceSelect();
       return [];
     }
-    const data = await api(`/products/${encodeURIComponent(state.productId)}/devices`);
+    const productId = state.productId;
+    const data = await api(`/products/${encodeURIComponent(productId)}/devices`);
+    if ((view && !view.isConnected) || state.productId !== productId) return [];
     state.devices = data.devices || data.items || [];
     const stored = localStorage.getItem(DEVICE_KEY);
     const remembered = state.devices.find((device) => device.id === stored);
@@ -1792,6 +1830,251 @@
     } catch (error) { errorState(queryResult, error); }
   }
 
+  function powerIntelligenceMarkup() {
+    return `<section class="power-group" id="power-intelligence" tabindex="-1" aria-labelledby="power-intelligence-title">
+      <header class="power-group-head"><h2 id="power-intelligence-title">智能分析与策略</h2></header>
+      <section class="power-card">
+        <header class="power-section-head"><h3>异常诊断与处置复盘</h3></header>
+        <div class="power-card-body">
+          <form id="power-intel-query" class="form">
+            <label class="field"><span>向 AI 提问</span><input name="question" maxlength="1200" placeholder="刚才为什么超限？同时开两台循环扇和一台加热器会怎样？"></label>
+            <div class="row">
+              <button type="submit" name="action" value="ask" class="primary">分析问题</button>
+              <label class="select-wrap">历史范围 <select name="hours"><option value="1">近 1 小时</option><option value="24" selected>近 24 小时</option><option value="168">近 7 天</option></select></label>
+              <button type="submit" name="action" value="diagnose" class="ghost">异常诊断</button>
+              <button type="submit" name="action" value="suggest" class="ghost">错峰建议</button>
+              <button type="submit" name="action" value="report" class="ghost">处置复盘</button>
+            </div>
+          </form>
+          <div class="power-intel-result" data-intel-query-result aria-live="polite"></div>
+        </div>
+      </section>
+      <section class="power-card">
+        <header class="power-section-head"><h3>接入前推演</h3></header>
+        <div class="power-card-body">
+          <form id="power-intel-sim" class="form">
+            <div data-intel-loads></div>
+            <div class="row"><button type="button" class="ghost" data-intel-add>再加一种设备</button><button type="submit" class="primary">比较同时启动与错峰</button></div>
+          </form>
+          <div class="power-intel-result" data-intel-sim-result aria-live="polite"></div>
+        </div>
+      </section>
+      <section class="power-card">
+        <header class="power-section-head"><h3>策略起草与历史回放</h3><p class="power-note" data-intel-active></p></header>
+        <div class="power-card-body">
+          <form id="power-intel-policy" class="form">
+            <label class="field"><span>策略描述</span><input name="question" maxlength="1200" placeholder="每日 08:00 到 18:00 保留教学投影，优先调整循环扇"></label>
+            <div class="row"><button type="submit" name="action" value="draft" class="ghost">用 AI 起草</button></div>
+            <label class="field"><span>策略名称</span><input name="policyName" maxlength="80"></label>
+            <div class="grid-2">
+              <label class="field"><span>生效开始（北京时间，可选）</span><input name="start" type="time"></label>
+              <label class="field"><span>生效结束（北京时间，可选）</span><input name="end" type="time"></label>
+            </div>
+            <div class="grid-2">
+              <fieldset class="onboarding-fields"><legend>额外保障设备</legend><div class="power-intel-options" data-intel-protected></div></fieldset>
+              <fieldset class="onboarding-fields"><legend>优先停用设备</legend><div class="power-intel-options" data-intel-preferred></div></fieldset>
+            </div>
+            <div class="row">
+              <button type="submit" name="action" value="replay" class="ghost">用历史超限记录回放</button>
+              <label><input type="checkbox" name="reviewed" disabled> 我已核对回放结果</label>
+              <button type="submit" name="action" value="activate" class="primary" disabled>启用已审核策略</button>
+              <button type="button" data-intel-deactivate class="ghost" hidden>停用当前策略</button>
+            </div>
+          </form>
+          <div class="power-intel-result" data-intel-policy-result aria-live="polite"></div>
+        </div>
+      </section>
+    </section>`;
+  }
+
+  function powerIntelligenceResult(action, data) {
+    const outcomes = { normal: "正常", warning: "进入预警", downgrade: "降档运行", shed: "需限电", manual: "需人工处置" };
+    const status = { verified: "遥测复核通过", mismatch: "遥测不符", interrupted: "复核中断", completed: "已回执，待复核", pending: "等待回执", failed: "执行失败", timeout: "回执超时", protected_overload: "仅余保障负载", appliance_overload: "暂无命令", power_decision_rejected: "输入被拒绝" };
+    const label = (value) => esc(status[value] || value || "—");
+    const valueW = (value) => Number.isFinite(value) ? `${value} W` : "—";
+    const scope = data.start && data.end ? `<p class="power-note">${esc(fmtTime(data.start))} 至 ${esc(fmtTime(data.end))}${data.truncated ? " · 事件较多，仅显示查询上限内的记录" : ""}</p>` : "";
+    const incident = (row) => {
+      const summary = [row.previousWatts === null ? "" : `先前 ${valueW(row.previousWatts)}`, row.detectedWatts === null ? "" : `超限时 ${valueW(row.detectedWatts)}`, row.verification?.watts === undefined ? "" : `复核 ${valueW(row.verification.watts)}`].filter(Boolean).join(" → ");
+      const evidence = [
+        `事件 #${row.eventId}`,
+        row.priorTelemetryId ? `先前遥测 #${row.priorTelemetryId}` : "",
+        row.command?.id ? `命令 ${row.command.id}` : "",
+        row.verification?.eventId ? `复核事件 #${row.verification.eventId}` : "",
+      ].filter(Boolean).join(" · ");
+      return `<li><strong>${esc(fmtTime(row.at))} · ${label(row.verification?.status || row.command?.status || row.event)}</strong>
+        ${summary ? `<p>${esc(summary)}</p>` : ""}
+        ${row.newLoads.length ? `<p>相邻遥测观察到新增 ${esc(row.newLoads.map((load) => `${load.label} #${load.key}`).join("、"))}</p>` : ""}
+        ${row.selected.length ? `<p>拟停用 ${esc(row.selected.map((load) => `${load.label} #${load.key}`).join("、"))}</p>` : ""}
+        <p class="power-note">${esc(evidence)}${row.reason && row.event === "power_decision_rejected" ? ` · ${esc(row.reason)}` : ""}${row.command?.errorCode ? ` · ${esc(row.command.errorCode)}` : ""}</p></li>`;
+    };
+    if (action === "diagnose") {
+      return `${scope}<p>节点 ${esc(deviceStatusLabel(data.nodeStatus))} · 最近上报 ${esc(fmtTime(data.lastSeenAt))} · 观测峰值 ${valueW(data.metric?.maximum)}</p>
+        ${data.incident ? `<ul class="power-intel-list">${incident(data.incident)}</ul>` : '<p class="power-empty">该范围没有对应的超限或处置记录。</p>'}`;
+    }
+    if (action === "report") {
+      const counts = Object.entries(data.counts).map(([key, count]) => `<span class="pill">${label(key)} ${esc(count)}</span>`).join("");
+      const issues = data.issues.map((issue) => `${status[issue.code] || issue.code} ${issue.count} 次，事件 ${issue.eventIds.map((id) => `#${id}`).join("、")}`);
+      return `${scope}${data.items.length ? `<div class="row">${counts}</div>${issues.length ? `<p>${esc(issues.join("；"))}</p>` : ""}<ul class="power-intel-list">${data.items.map(incident).join("")}</ul>` : '<p class="power-empty">该范围没有处置记录。</p>'}`;
+    }
+    if (action === "simulate") {
+      const minute = (value) => esc(Number(value.toFixed(1)));
+      const schedule = (name, item) => `<div><h3>${name}</h3><p class="power-intel-peak">${valueW(item.peakWatts)}</p><p>达到限额 ${minute(item.overLimitMinutes)} 分钟 · 预计 ${minute(item.durationMinutes)} 分钟完成</p><ul>${item.phases.map((phase) => `<li>第 ${minute(phase.start)}–${minute(phase.end)} 分钟 · ${valueW(phase.watts)} · ${esc(outcomes[phase.outcome])}${phase.targets.length ? ` · 拟停 ${esc(phase.targets.map((target) => target.label).join("、"))}` : ""}</li>`).join("")}</ul></div>`;
+      return `<p class="power-note">以 ${esc(fmtTime(data.snapshotAt))} 的 ${valueW(data.baselineWatts)} 为基础，新增设备按额定功率计算。${data.extraProtected.length ? `本次推演额外保障 ${esc(data.extraProtected.join("、"))}。` : ""}</p><div class="grid-2 power-intel-comparison">${schedule("同时启动", data.simultaneous)}${schedule("逐台错峰", data.staggered)}</div>`;
+    }
+    if (action === "suggest") {
+      return `${scope}${data.groups.length ? `<ul class="power-intel-list">${data.groups.map((group) => `<li><strong>${esc(group.labels.join("、"))}</strong><p>同现 ${esc(group.count)} 次 · 样本事件 #${esc(group.example)}${group.simultaneous !== null ? ` · 同时运行 ${valueW(group.simultaneous)}，逐台运行 ${valueW(group.staggered)}` : ""}</p></li>`).join("")}</ul>` : '<p class="power-empty">该范围没有两类或多台可调设备同时超限的记录。</p>'}`;
+    }
+    if (action === "replay") {
+      const outcome = (plan) => `${esc(outcomes[plan.outcome])} · 预计 ${valueW(plan.projectedWatts)}${plan.targets.length ? ` · 停 ${esc(plan.targets.map((target) => target.label).join("、"))}` : ""}`;
+      return `${scope}<p class="power-note">可回放 ${esc(data.rows.length)} 条 · 缺少快照或未能还原 ${esc(data.skipped)} 条</p>
+        ${data.rows.length ? `<div class="power-table"><table><thead><tr><th>历史事件</th><th>当前策略试算</th><th>草稿策略试算</th></tr></thead><tbody>${data.rows.map((row) => `<tr><td>#${esc(row.eventId)} · ${esc(fmtTime(row.at))}</td><td>${outcome(row.baseline)}</td><td>${outcome(row.proposed)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="power-empty">没有可回放的快照。请先用本节点产生一次超限事件。</p>'}`;
+    }
+    return "";
+  }
+
+  async function mountPowerIntelligence(host, deviceId) {
+    const path = `/dorm-power/intelligence?deviceId=${encodeURIComponent(deviceId)}`;
+    const post = (body) => api(path, { method: "POST", body });
+    const query = host.querySelector("#power-intel-query");
+    const simulation = host.querySelector("#power-intel-sim");
+    const policy = host.querySelector("#power-intel-policy");
+    const rows = host.querySelector("[data-intel-loads]");
+    const protect = host.querySelector("[data-intel-protected]");
+    const prefer = host.querySelector("[data-intel-preferred]");
+    const activate = policy.querySelector('[value="activate"]');
+    const reviewed = policy.elements.namedItem("reviewed");
+    const deactivate = host.querySelector("[data-intel-deactivate]");
+    const queryResult = host.querySelector("[data-intel-query-result]");
+    const simResult = host.querySelector("[data-intel-sim-result]");
+    const policyResult = host.querySelector("[data-intel-policy-result]");
+    const hours = () => Number(query.elements.namedItem("hours").value);
+    let models = [];
+    let reviewToken = null;
+    const errorMessage = (error) => ({
+      POWER_ANALYSIS_MODEL_JSON_REQUIRED: "当前模型没有返回可用的分析指令。请配置真实模型，或使用下方的直接分析功能。",
+      POWER_ANALYSIS_MODEL_FAILED: "模型暂不可用。可以直接诊断、推演或回放。",
+      POWER_ANALYSIS_PLAN_INVALID: "无法确定分析意图。请明确设备型号、数量或要查的时段。",
+      POWER_ANALYSIS_FRESH_INVENTORY_REQUIRED: "等节点上报新的设备清单后再试算。",
+      POWER_SIMULATION_SOCKET_LIMIT: "拟接入台数超过该节点剩余接口。",
+      POWER_STRATEGY_REVIEW_REQUIRED: "策略或历史范围已变更，或回放已过期。请重新回放。",
+      POWER_STRATEGY_MODEL_INVALID: "策略引用了未知型号，或把保障设备列为优先停用。",
+      POWER_ANALYSIS_INPUT_INVALID: "请检查必填字段、数量和时间范围。",
+    })[error.code] ?? error.message;
+    const errorState = (target, error) => { target.textContent = errorMessage(error); };
+    function resetReview() {
+      reviewToken = null;
+      reviewed.checked = false;
+      reviewed.disabled = true;
+      activate.disabled = true;
+    }
+    function markActive(active) {
+      host.querySelector("[data-intel-active]").textContent = active ? `当前策略 ${active.name} · 版本 ${active.version}${active.window ? ` · ${active.window.start}–${active.window.end}` : " · 全天"}` : "当前使用默认保障规则";
+      deactivate.hidden = !active;
+    }
+    function addLoad() {
+      if (rows.children.length >= 8 || !models.length) return;
+      rows.insertAdjacentHTML("beforeend", `<div class="power-intel-load">
+        <label class="field"><span>设备型号</span><select name="model">${models.map((model) => `<option value="${esc(model.id)}">${esc(model.label)} · ${esc(model.rated)} W</option>`).join("")}</select></label>
+        <label class="field"><span>台数</span><input name="count" type="number" min="1" max="12" value="1" required></label>
+        <label class="field"><span>运行分钟</span><input name="minutes" type="number" min="1" max="120" value="15" required></label>
+        <button type="button" class="ghost" data-intel-remove>移除</button>
+      </div>`);
+    }
+    function strategyDraft() {
+      const start = policy.elements.namedItem("start").value;
+      const end = policy.elements.namedItem("end").value;
+      const checked = (group) => [...group.querySelectorAll("input:checked")].map(({ value }) => value);
+      return { name: policy.elements.namedItem("policyName").value, protectedModelIds: checked(protect), preferShedModelIds: checked(prefer), window: start || end ? { start, end } : null };
+    }
+    function fillStrategy(draft) {
+      policy.elements.namedItem("policyName").value = draft.name;
+      policy.elements.namedItem("start").value = draft.window?.start || "";
+      policy.elements.namedItem("end").value = draft.window?.end || "";
+      for (const input of protect.querySelectorAll("input")) input.checked = draft.protectedModelIds.includes(input.value);
+      for (const input of prefer.querySelectorAll("input")) input.checked = draft.preferShedModelIds.includes(input.value);
+    }
+    async function busy(button, target, work) {
+      if (button.disabled) return;
+      button.disabled = true;
+      target.textContent = "正在分析…";
+      try { await work(); }
+      catch (error) { errorState(target, error); }
+      finally { button.disabled = button === activate ? !(reviewToken && reviewed.checked) : false; }
+    }
+    query.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = event.submitter;
+      if (!button) return;
+      const action = button.value;
+      await busy(button, queryResult, async () => {
+        const body = action === "ask" ? { action, question: query.elements.namedItem("question").value } : { action, hours: hours() };
+        const result = await post(body);
+        queryResult.innerHTML = action === "ask" ? `${result.summary ? `<p class="power-intel-answer">${esc(result.summary)}</p>` : ""}${powerIntelligenceResult(result.analysis.action, result.evidence)}` : powerIntelligenceResult(action, result);
+      });
+    });
+    host.querySelector("[data-intel-add]").addEventListener("click", addLoad);
+    rows.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-intel-remove]");
+      if (button && rows.children.length > 1) button.closest(".power-intel-load").remove();
+    });
+    simulation.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!rows.children.length || !event.submitter) return;
+      await busy(event.submitter, simResult, async () => {
+        const loads = [...rows.children].map((row) => ({
+          modelId: row.querySelector("select").value, count: row.querySelector('[name="count"]').valueAsNumber,
+          durationMinutes: row.querySelector('[name="minutes"]').valueAsNumber,
+        }));
+        simResult.innerHTML = powerIntelligenceResult("simulate", await post({ action: "simulate", loads }));
+      });
+    });
+    query.elements.namedItem("hours").addEventListener("change", resetReview);
+    policy.addEventListener("input", (event) => { if (event.target !== reviewed) resetReview(); });
+    reviewed.addEventListener("change", () => { activate.disabled = !(reviewed.checked && reviewToken); });
+    policy.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = event.submitter;
+      if (!button) return;
+      const action = button.value;
+      if (action !== "activate") resetReview();
+      await busy(button, policyResult, async () => {
+        if (action === "draft") {
+          const result = await post({ action, question: policy.elements.namedItem("question").value });
+          fillStrategy(result.draft);
+          policyResult.textContent = "策略草稿已生成，可以修改并回放。";
+        } else if (action === "replay") {
+          const result = await post({ action, hours: hours(), strategy: strategyDraft() });
+          policyResult.innerHTML = powerIntelligenceResult(action, result);
+          reviewToken = result.reviewToken;
+          reviewed.disabled = !reviewToken;
+        } else {
+          const result = await post({ action, hours: hours(), strategy: strategyDraft(), reviewToken, confirmed: reviewed.checked });
+          markActive(result.active);
+          resetReview();
+          policyResult.textContent = `已启用策略 ${result.active.name}。`;
+        }
+      });
+    });
+    deactivate.addEventListener("click", () => busy(deactivate, policyResult, async () => {
+      const result = await post({ action: "deactivate", confirmed: true });
+      markActive(result.active);
+      resetReview();
+      policyResult.textContent = "已恢复默认保障规则。";
+    }));
+    try {
+      const data = await api(path);
+      models = data.models;
+      for (const [group, entries] of [[protect, models], [prefer, models.filter((model) => model.protection === "interruptible")]]) {
+        group.innerHTML = entries.map((model) => `<label><input type="checkbox" value="${esc(model.id)}"> ${esc(model.label)}</label>`).join("");
+      }
+      addLoad();
+      markActive(data.active);
+      if (data.active) fillStrategy(data.active);
+      const initial = await post({ action: "diagnose", hours: hours() });
+      if (!queryResult.textContent && initial.incident) queryResult.innerHTML = powerIntelligenceResult("diagnose", initial);
+    } catch (error) { errorState(queryResult, error); }
+  }
+
   function powerMonitoringMarkup({ online, offline, devicePanel, chartPanel, eventPanel, chatPanel, actionsHtml }) {
     return `<div class="dorm-console" id="dorm-panel">
       <section class="power-hero" id="power-overview" tabindex="-1" aria-labelledby="power-title">
@@ -1882,8 +2165,10 @@
   }
 
   async function renderMonitoring(view) {
-    const products = await loadProducts();
-    const devices = await loadDevices();
+    const products = await loadProducts(view);
+    if (!view.isConnected) return;
+    const devices = await loadDevices(view);
+    if (!view.isConnected) return;
     renderProductSelect();
     if (!state.productId) {
       view.innerHTML = panel(
@@ -1911,12 +2196,13 @@
       quickActions = [];
     }
 
+    if (!view.isConnected) return;
     const online = devices.filter((device) => device.status === "online").length;
     const offline = devices.length - online;
     const isPower = state.productId === "dorm-power";
     const heading = isPower ? 3 : 2;
     const card = (kpi, label, tone = "") =>
-      `<div class="card"><div class="kpi ${tone}">${esc(kpi)}</div><div class="label">${esc(label)}</div></div>`;
+      `<div class="card"><div class="label">${esc(label)}</div><div class="kpi ${tone}">${esc(kpi)}</div></div>`;
     const currentDevice = devices.find((device) => device.id === state.deviceId) || null;
 
     const actionsHtml =
@@ -1924,7 +2210,7 @@
         ? ""
         : panel(
             "快捷动作",
-            "来自 GET /api/dashboard/quick-actions（接口无数据时整块隐藏）",
+            "",
             `<div class="quick-actions">${quickActions
               .map((action) => {
                 const label = action.label || action.id;
@@ -1943,7 +2229,7 @@
             "该模型下还没有注册设备",
             "设备上报 MQTT 遥测后会自动注册，也可以通过控制台接入。",
           )
-        : `${isPower ? '<div class="power-table" tabindex="0" role="region" aria-label="监测节点表格">' : ""}<table><thead><tr><th>设备</th><th>状态</th><th>最近上报</th><th>遥测</th><th>操作</th></tr></thead><tbody>
+        : `<div class="table-scroll" tabindex="0" role="region" aria-label="监控设备"><table><thead><tr><th>设备</th><th>状态</th><th>最近上报</th><th>遥测</th><th>操作</th></tr></thead><tbody>
                   ${devices
                     .map(
                       (device) => `<tr>
@@ -1955,7 +2241,7 @@
                       </tr>`,
                     )
                     .join("")}
-                </tbody></table>${isPower ? "</div>" : ""}`,
+                </tbody></table></div>`,
       { flush: true, heading, actions: '<button class="ghost" id="refresh-monitor">刷新</button>' },
     );
     const chartPanel = panel(
@@ -1973,9 +2259,9 @@
       isPower ? "AI 问答与设备控制" : "对话",
       isPower ? "可输入“关闭循环扇”“创建302宿舍节点”或“创建温湿度传感器模型”" : "SSE：tool_start → tool_result → delta → done",
       `<div class="chat">
-            <div class="chat-log" id="chat-log"></div>
+            <div class="chat-log" id="chat-log" role="log" aria-label="对话消息"><div class="empty chat-placeholder">输入问题，开始设备问答。</div></div>
             <div class="chat-input">
-              <select id="prompt-kind" title="提示词任务（FR-27，tools=none）">
+              <select id="prompt-kind" aria-label="对话模式" title="提示词任务（FR-27，tools=none）">
                 <option value="none">普通对话</option>
                 ${isPower ? '<option value="power-switch">设备控制</option>' : ""}
                 <option value="device.modeling">device.modeling</option>
@@ -1984,7 +2270,7 @@
                 <option value="device.event.payload.generate">device.event.payload.generate</option>
                 <option value="sdk.bundle.enhance">sdk.bundle.enhance</option>
               </select>
-              <input id="chat-input" placeholder="${isPower ? "例如：关闭循环扇" : "问：当前设备在线情况？"}" />
+              <input id="chat-input" aria-label="对话消息" placeholder="${isPower ? "例如：关闭循环扇" : "问：当前设备在线情况？"}" />
               <button class="primary" id="chat-send">发送</button>
             </div>
           </div>`,
@@ -1999,7 +2285,7 @@
           ${card(offline, "离线", offline > 0 ? "warn" : "")}
         </div>
         ${actionsHtml}
-        <div class="split"><div class="stack">${devicePanel}${chartPanel}${eventPanel}</div>${chatPanel}</div>`;
+        <div class="split"><div class="stack">${chartPanel}${devicePanel}${eventPanel}</div>${chatPanel}</div>`;
 
     let switchInChat;
     const dorm = view.querySelector("#dorm-panel");
@@ -2009,10 +2295,7 @@
       document.querySelector("#page-title").textContent = "多场景用电安全与限电自治系统 · 实时监控";
       document.querySelector("#page-sub").textContent = "查看各场景的实时功率、接入余量与限电记录";
     }
-    const refresh = async () => {
-      await loadDevices();
-      renderRoute();
-    };
+    const refresh = () => renderRoute();
     view.querySelector("#refresh-monitor").addEventListener("click", refresh);
     view.querySelectorAll("[data-inspect]").forEach((button) => {
       button.addEventListener("click", () => inspectDevice(button.dataset.inspect));
@@ -2023,18 +2306,17 @@
         if (state.deviceId) localStorage.setItem(DEVICE_KEY, state.deviceId);
         if (isPower) {
           await renderRoute();
-          view.querySelector("#power-telemetry")?.scrollIntoView();
+          document.querySelector("#power-telemetry")?.scrollIntoView();
           return;
         }
         renderDeviceSelect();
         const sub = view.querySelector("#chart-sub");
         if (sub) sub.textContent = `${state.deviceId} · 最近 ${CHART_LIMIT} 条遥测`;
-        await loadTelemetry(view, { silent: false });
         const events = view.querySelector("#event-list");
         if (events) events.innerHTML = empty("加载中…");
         if (pollTimer) clearInterval(pollTimer);
-        stopEventStream();
         startEventStream(view);
+        loadTelemetry(view, { silent: false });
       });
     });
 
@@ -2055,15 +2337,22 @@
     bindChat(view, switchInChat);
     startEventStream(view);
     if (currentDevice) {
-      await loadTelemetry(view, { silent: false });
+      loadTelemetry(view, { silent: false });
       chartTimer = setInterval(() => {
         if (!document.body.contains(view) || !document.querySelector("#telemetry-chart")) {
           clearInterval(chartTimer);
           chartTimer = null;
           return;
         }
+        // 后台标签页跳过本轮：不做无意义的轮询，切回前台后最迟 5 s 内自动补一次。
+        if (document.hidden) return;
         loadTelemetry(view, { silent: true });
       }, 5000);
+      // 从后台切回前台时立刻补一次，不必等下一个 5 s 周期。
+      chartVisibleHandler = () => {
+        if (!document.hidden && view.isConnected) loadTelemetry(view, { silent: true });
+      };
+      document.addEventListener("visibilitychange", chartVisibleHandler);
     }
   }
 
@@ -2124,6 +2413,7 @@
     });
 
     const add = (role, text, extraClass = "") => {
+      log.querySelector(".chat-placeholder")?.remove();
       const node = document.createElement("div");
       node.className = `msg ${role} ${extraClass}`.trim();
       node.textContent = text;
@@ -2149,6 +2439,10 @@
       if (!message && ["none","power-switch"].includes(state.promptKind)) return;
       input.value = "";
       send.disabled = true;
+      send.textContent = "回复中…";
+      const controller = new AbortController();
+      state.chatController = controller;
+      let ended = false;
       add("user", message || `[${state.promptKind}]`);
       let assistant = null;
       const ensureAssistant = () => {
@@ -2195,6 +2489,7 @@
           credentials: "include",
           headers: { "content-type": "application/json" },
           body: JSON.stringify(payload),
+          signal: controller.signal,
         });
         if (res.status === 401) return goLogin();
         if (!res.ok) {
@@ -2227,26 +2522,29 @@
                 else if (event.kind === "tool_result") add("tool", `✓ ${event.toolName}${event.toolOutput?.isError ? "（失败）" : ""}`);
                 else if (event.kind === "error") add("tool", `✕ ${event.errorCode || "ERROR"} ${event.text || ""}`);
                 else if (event.kind === "done") {
-                  ensureAssistant();
-                  assistant.dataset.done = "1";
+                  ended = true;
+                  if (assistant) assistant.dataset.done = "1";
                 }
               }
             }
             index = buffer.indexOf("\n\n");
           }
         }
+        if (!ended) add("tool", "✕ 对话连接提前中断，请重试。");
       } catch (error) {
-        add("tool", `✕ ${error instanceof ApiError ? error.code : "ERROR"} ${error.message}`);
+        if (!controller.signal.aborted) add("tool", `✕ ${error instanceof ApiError ? error.code : "ERROR"} ${error.message}`);
       } finally {
         if (assistant) assistant.dataset.done = "1";
+        if (state.chatController === controller) state.chatController = null;
         send.disabled = false;
+        send.textContent = "发送";
         log.scrollTop = log.scrollHeight;
       }
     };
 
     send.addEventListener("click", run);
     input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault();
         run();
       }
@@ -2258,10 +2556,6 @@
       state.eventsSse.close();
       state.eventsSse = null;
     }
-    if (state.eventFlushTimer) {
-      clearTimeout(state.eventFlushTimer);
-      state.eventFlushTimer = null;
-    }
   }
 
   function eventRowHtml(event) {
@@ -2271,6 +2565,7 @@
   }
 
   async function startEventStream(view) {
+    stopEventStream();
     const list = view.querySelector("#event-list");
     if (!list || !state.productId || !state.deviceId) {
       if (list) list.innerHTML = empty("没有可观察的设备。");
@@ -2279,10 +2574,22 @@
     const productId = state.productId;
     const deviceId = state.deviceId;
     const buffer = [];
-    const seen = new Set();
     let cursor = 0;
     let stopped = false;
     let attempts = 0;
+    let source = null;
+    let flushTimer = null;
+    let retryTimer = null;
+    const controller = new AbortController();
+    state.eventsSse = {
+      close() {
+        stopped = true;
+        controller.abort();
+        source?.close();
+        clearTimeout(flushTimer);
+        clearTimeout(retryTimer);
+      },
+    };
 
     const render = () => {
       if (stopped || !document.body.contains(list)) return;
@@ -2290,7 +2597,6 @@
         list.innerHTML = empty("暂时没有事件。");
         return;
       }
-      buffer.sort((a, b) => Number(b.id) - Number(a.id));
       const html = buffer
         .slice(0, 50)
         .map((event) => eventRowHtml(event))
@@ -2298,29 +2604,28 @@
       if (list.innerHTML !== html) list.innerHTML = html;
     };
     const schedule = () => {
-      if (state.eventFlushTimer) return;
-      state.eventFlushTimer = setTimeout(() => {
-        state.eventFlushTimer = null;
+      if (flushTimer) return;
+      flushTimer = setTimeout(() => {
+        flushTimer = null;
         render();
       }, 120);
     };
     const add = (event) => {
-      if (!event || seen.has(event.id)) return;
-      seen.add(event.id);
-      buffer.push(event);
-      if (buffer.length > 200) buffer.shift();
-      if (Number.isFinite(Number(event.id)) && Number(event.id) > cursor) {
-        cursor = Number(event.id);
-      }
+      const id = Number(event?.id);
+      if (stopped || !Number.isSafeInteger(id) || id <= cursor) return;
+      cursor = id;
+      buffer.unshift(event);
+      if (buffer.length > 50) buffer.pop();
       schedule();
     };
 
     try {
       const raw = await api(
         `/products/${encodeURIComponent(productId)}/devices/${encodeURIComponent(deviceId)}/events?limit=20`,
+        { signal: controller.signal },
       );
       const seed = Array.isArray(raw) ? raw : raw.items || raw.events || [];
-      for (const event of seed) add(event);
+      for (const event of [...seed].sort((a, b) => Number(a.id) - Number(b.id))) add(event);
       render();
     } catch {
       // 首屏失败不阻塞 SSE；后续事件仍可能到达
@@ -2329,7 +2634,6 @@
 
     const fallback = (reason) => {
       if (stopped) return;
-      stopped = true;
       stopEventStream();
       if (pollTimer) {
         clearInterval(pollTimer);
@@ -2348,14 +2652,12 @@
       }
       const params = new URLSearchParams({ productId, deviceId });
       if (cursor > 0) params.set("since", String(cursor));
-      let source;
       try {
         source = new EventSource(`${API}/device-events/stream?${params.toString()}`);
       } catch {
         fallback("SSE 连接失败");
         return;
       }
-      state.eventsSse = source;
       source.addEventListener("ready", (event) => {
         try {
           const data = JSON.parse(event.data);
@@ -2375,11 +2677,10 @@
       });
       source.onerror = () => {
         source.close();
-        if (state.eventsSse === source) state.eventsSse = null;
         if (stopped) return;
         if (attempts < 3) {
           attempts += 1;
-          setTimeout(connect, attempts * 1000);
+          retryTimer = setTimeout(connect, attempts * 1000);
         } else {
           fallback("SSE 重连失败");
         }
@@ -2394,21 +2695,29 @@
       if (list) list.innerHTML = empty("没有可观察的设备。");
       return;
     }
-    const deviceId = state.deviceId;
+    const { deviceId, productId } = state;
+    const controller = new AbortController();
+    state.eventsSse = { close: () => controller.abort() };
+    let loading = false;
     const load = async () => {
+      if (loading) return;
+      loading = true;
       try {
         const raw = await api(
-          `/products/${encodeURIComponent(state.productId)}/devices/${encodeURIComponent(deviceId)}/events?limit=12`,
+          `/products/${encodeURIComponent(productId)}/devices/${encodeURIComponent(deviceId)}/events?limit=12`,
+          { signal: controller.signal },
         );
         const events = Array.isArray(raw) ? raw : raw.items || [];
-        if (!document.body.contains(list)) return;
+        if (controller.signal.aborted || !list.isConnected) return;
         if (events.length === 0) {
           list.innerHTML = empty("暂时没有事件。");
           return;
         }
         list.innerHTML = events.slice(0, 12).map((event) => eventRowHtml(event)).join("");
       } catch (error) {
-        if (document.body.contains(list)) list.innerHTML = errorBox(error);
+        if (!controller.signal.aborted && list.isConnected) list.innerHTML = errorBox(error);
+      } finally {
+        loading = false;
       }
     };
     load();
@@ -2661,40 +2970,63 @@
   async function loadTelemetry(view, options = {}) {
     const host = view.querySelector("#telemetry-chart");
     if (!host || !state.productId || !state.deviceId) return;
+    const { productId, deviceId } = state;
+    const scope = JSON.stringify([productId, deviceId]);
+    if (options.silent && host.dataset.pending === scope) return;
+    const request = String(Number(host.dataset.request || 0) + 1);
+    host.dataset.request = request;
+    host.dataset.pending = scope;
+    const current = () => host.isConnected && host.dataset.request === request &&
+      state.productId === productId && state.deviceId === deviceId;
     try {
       const raw = await api(
         `/products/${encodeURIComponent(state.productId)}/devices/${encodeURIComponent(state.deviceId)}/metrics?limit=${CHART_LIMIT}`,
       );
-      if (!document.body.contains(host)) return;
+      if (!current()) return;
       const fieldSelect = view.querySelector("#chart-field");
       const windowSelect = view.querySelector("#chart-window");
       const windowMs = Number(windowSelect?.value || 0);
       const { samples, field, available } = extractTelemetry(raw, fieldSelect?.value || "", windowMs);
       if (fieldSelect) {
         const previous = fieldSelect.value;
-        fieldSelect.innerHTML =
-          '<option value="">自动</option>' +
+        const fieldOptions = '<option value="">自动</option>' +
           available
             .map((name) => `<option value="${esc(name)}"${name === previous ? " selected" : ""}>${esc(name)}</option>`)
             .join("");
-        if (available.includes(previous)) fieldSelect.value = previous;
+        const fields = JSON.stringify(available);
+        if (fieldSelect.dataset.fields !== fields) {
+          fieldSelect.innerHTML = fieldOptions;
+          fieldSelect.dataset.fields = fields;
+          if (available.includes(previous)) fieldSelect.value = previous;
+        }
       }
       const sub = view.querySelector("#chart-sub");
       const windowLabel =
         windowMs === 300000 ? "近 5 分钟" : windowMs === 3600000 ? "近 1 小时" : windowMs === 86400000 ? "近 24 小时" : "全部";
-      if (sub) sub.textContent = `${state.deviceId} · ${field || "—"} · ${windowLabel} · ${samples.length} 点`;
+      if (sub)
+        sub.textContent =
+          `${state.deviceId} · ${field || "—"} · ${windowLabel} · ${samples.length} 点` +
+          (options.silent ? ` · 更新 ${fmtZoned(Date.now())}` : "");
       if (samples.length === 0) {
+        delete host.dataset.chartMarkup;
         host.innerHTML = richEmpty(
           "该窗口内没有遥测数据",
           "设备上报 temp（或任意数值字段）后，这里会自动出现折线；可换字段或时间窗，或点“刷新图表”。",
         );
         return;
       }
-      host.innerHTML = svgLineChart(samples, field || "value", state.deviceId);
+      const html = svgLineChart(samples, field || "value", deviceId);
+      if (options.silent && host.dataset.chartMarkup === html) return;
+      host.dataset.chartMarkup = html;
+      host.innerHTML = html;
       bindChartHover(host, samples, field || "value");
     } catch (error) {
-      if (!document.body.contains(host)) return;
-      if (!options.silent) host.innerHTML = errorBox(error);
+      if (current() && !options.silent) {
+        delete host.dataset.chartMarkup;
+        host.innerHTML = errorBox(error);
+      }
+    } finally {
+      if (host.dataset.request === request) delete host.dataset.pending;
     }
   }
 
@@ -2743,7 +3075,10 @@
   }
 
   async function renderDevices(view) {
-    const [products, devices] = await Promise.all([loadProducts(), loadDevices()]);
+    const products = await loadProducts(view);
+    if (!view.isConnected) return;
+    const devices = await loadDevices(view);
+    if (!view.isConnected) return;
     renderProductSelect();
     if (!state.productId) {
       view.innerHTML = panel(
@@ -2794,7 +3129,7 @@
               "该模型下还没有设备",
               "设备可通过 MQTT 遥测自动注册；注册后可改期望状态、打标签、下发命令。",
             )
-          : `<table><thead><tr><th>${isPower ? "场景 / 节点编号" : "设备"}</th><th>状态</th><th>最近上报</th><th>期望状态</th><th>操作</th></tr></thead><tbody>${devices
+          : `<div class="table-scroll" tabindex="0" role="region" aria-label="模型与设备"><table><thead><tr><th>${isPower ? "场景 / 节点编号" : "设备"}</th><th>状态</th><th>最近上报</th><th>期望状态</th><th>操作</th></tr></thead><tbody>${devices
               .map(
                 (device) => `<tr>
                   <td>${isPower && nodeLabel(device.id) !== device.id ? `<strong>${esc(nodeLabel(device.id))}</strong><br>` : ""}<span class="mono">${esc(device.id)}</span></td>
@@ -2804,7 +3139,7 @@
                   <td class="row table-actions"><button class="ghost" data-inspect="${esc(device.id)}">详情</button><button class="ghost" data-desired="${esc(device.id)}">期望状态</button><button class="ghost" data-tags="${esc(device.id)}">标签</button></td>
                 </tr>`,
               )
-              .join("")}</tbody></table>`,
+              .join("")}</tbody></table></div>`,
         { flush: true, actions: (isPower ? '<button class="primary" id="create-scene-chat">＋ 创建场景节点</button>' : '') + '<button class="ghost" id="batch-tags">批量打标</button>' },
       )}
       ${product.metadata?.powerSimulation && !devices.length ? "" : panel(
@@ -2813,10 +3148,10 @@
         commands.length === 0
           ? empty("DeviceSpec.commands 为空。")
           : `<div class="form">
-              <label class="field"><span>${isPower ? "场景节点" : "设备"}</span><select id="cmd-device">${devices.map((device) => `<option value="${esc(device.id)}"${device.id === state.deviceId ? " selected" : ""}>${esc(nodeLabel(device.id))}</option>`).join("")}</select></label>
+              <label class="field"><span>${isPower ? "场景节点" : "设备"}</span><select id="cmd-device">${devices.map((device) => `<option value="${esc(device.id)}"${device.id === state.deviceId ? " selected" : ""}>${esc(nodeLabel(device.id))}</option>`).join("") || '<option value="">暂无设备</option>'}</select></label>
               <label class="field"><span>命令</span><select id="cmd-name">${commands.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join("")}</select></label>
               <label class="field"><span>参数（JSON）</span><textarea id="cmd-input">{}</textarea></label>
-              <div class="row"><button class="primary" id="cmd-send">下发并等待回执</button><span class="muted" id="cmd-result"></span></div>
+              <div class="row"><button class="primary" id="cmd-send"${devices.length ? "" : " disabled"}>下发并等待回执</button><span class="muted" id="cmd-result" role="status"></span></div>
             </div>`,
       )}`;
 
@@ -2884,11 +3219,15 @@
             `/products/${encodeURIComponent(state.productId)}/devices/${encodeURIComponent(view.querySelector("#cmd-device").value)}/commands`,
             {
               method: "POST",
-              body: { command: view.querySelector("#cmd-name").value, input },
+              body: { id: view.querySelector("#cmd-name").value, input },
             },
           );
-          result.innerHTML = `<span class="badge-code">${esc(response?.code || "PENDING")}</span> ${esc(short(JSON.stringify(response), 120))}`;
-          toast(`命令已下发（${response?.status || "pending"}）`, "success");
+          const label = commandStatusLabels[response.status] || response.status || "已收到回执";
+          const detail = response.error
+            ? (typeof response.error === "string" ? response.error : JSON.stringify(response.error))
+            : "";
+          result.textContent = [label, response.requestId, detail].filter(Boolean).join(" · ");
+          toast(label, response.ok ? "success" : "error");
         } catch (error) {
           errorNodeSafe(result, error, "下发失败");
           failToast(error);
@@ -3009,7 +3348,7 @@
         );
         return;
       }
-      body.innerHTML = `<table><thead><tr><th>版本</th><th>备注</th><th>发布时间</th><th>快照</th></tr></thead><tbody>${items
+      body.innerHTML = `<div class="table-scroll" tabindex="0" role="region" aria-label="产品版本"><table><thead><tr><th>版本</th><th>备注</th><th>发布时间</th><th>快照</th></tr></thead><tbody>${items
         .map(
           (item) => `<tr>
             <td class="mono">v${esc(item.version ?? item.id ?? "—")}</td>
@@ -3018,7 +3357,7 @@
             <td><button class="ghost" data-version-snapshot="${esc(JSON.stringify(item))}">查看</button></td>
           </tr>`,
         )
-        .join("")}</tbody></table>`;
+        .join("")}</tbody></table></div>`;
       body.querySelectorAll("[data-version-snapshot]").forEach((button) => {
         button.addEventListener("click", () => {
           let parsed = null;
@@ -3729,6 +4068,23 @@
     return `<div class="notice"><strong>已写入 config.json。</strong> ${result?.restartRequired ? "重启网关后生效；当前运行期仍使用旧配置。" : ""} 切换模型平台时请重新配置密钥。</div>`;
   }
 
+  function bindToolWhitelist(all, toggles, configured) {
+    const available = new Set(toggles.map((toggle) => toggle.value));
+    const hidden = configured.filter((name) => !available.has(name));
+    for (const toggle of toggles) {
+      toggle.addEventListener("change", () => {
+        all.checked = false;
+      });
+    }
+    all.addEventListener("change", () => {
+      for (const toggle of toggles) toggle.checked = all.checked;
+    });
+    return () => {
+      const selected = toggles.filter((toggle) => toggle.checked).map((toggle) => toggle.value);
+      return all.checked ? [] : [...hidden, ...selected];
+    };
+  }
+
   async function renderTools(view) {
     const [data, configData] = await Promise.all([
       api("/tool-catalog"),
@@ -3761,45 +4117,34 @@
         <span class="muted">保存后写入 config.json，重启网关生效</span>
       </div>
       <div id="tools-status"></div>
-      <table><thead><tr><th>允许</th><th>工具</th><th>分组</th><th>审批</th><th>说明</th></tr></thead><tbody>${tools
+      <div class="table-scroll" tabindex="0" role="region" aria-label="工具目录"><table><thead><tr><th>允许</th><th>工具</th><th>分组</th><th>审批</th><th>说明</th></tr></thead><tbody>${tools
         .map(
           (tool) => `<tr><td><input type="checkbox" class="tool-toggle" name="tool" value="${esc(tool.name)}"${allAllowed || configured.includes(tool.name) ? " checked" : ""} /></td><td class="mono">${esc(tool.name)}</td><td>${esc(tool.group || "other")}</td><td>${esc(tool.approval || "never")}</td><td class="muted">${esc(short(tool.description, 110))}</td></tr>`,
         )
-        .join("")}</tbody></table>
+        .join("")}</tbody></table></div>
       <div class="notice">技能开关：当前运行时按 <span class="mono">.agents/skills/*/SKILL.md</span> 的 <span class="mono">requires</span> 裁剪，控制台暂未提供持久化技能开关（不做假开关）。</div>`,
     );
     const all = view.querySelector("#tools-all");
     const toggles = Array.from(view.querySelectorAll(".tool-toggle"));
     const statusNode = view.querySelector("#tools-status");
-    const syncAll = () => {
-      if (!all) return;
-      all.checked = toggles.every((toggle) => toggle.checked);
-    };
-    toggles.forEach((toggle) =>
-      toggle.addEventListener("change", () => {
-        if (all && all.checked && !toggle.checked) all.checked = false;
-        syncAll();
-      }),
-    );
-    all?.addEventListener("change", () => {
-      toggles.forEach((toggle) => {
-        toggle.checked = all.checked;
-      });
-    });
-    view.querySelector("#tools-save").addEventListener("click", async () => {
-      const selected = toggles.filter((toggle) => toggle.checked).map((toggle) => toggle.value);
-      const allChecked = toggles.length > 0 && selected.length === toggles.length;
-      if (selected.length === 0) {
-        toast("至少选择一个工具；空白名单表示全部允许，不能用来表达“全部禁用”", "error");
+    const readWhitelist = bindToolWhitelist(all, toggles, configured);
+    const save = view.querySelector("#tools-save");
+    save.addEventListener("click", async () => {
+      const selected = readWhitelist();
+      if (!all.checked && selected.length === 0) {
+        toast("至少选择一个工具，或明确选择「全部允许」", "error");
         return;
       }
+      save.disabled = true;
       try {
-        const result = await saveConfigPatch({ permissions: { tools: allChecked ? [] : selected } });
+        const result = await saveConfigPatch({ permissions: { tools: selected } });
         statusNode.innerHTML = restartRequiredNotice(result);
         toast("工具白名单已保存", "success");
       } catch (error) {
         statusNode.innerHTML = errorBox(error);
         failToast(error);
+      } finally {
+        save.disabled = false;
       }
     });
   }
@@ -3982,11 +4327,11 @@
       );
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
-      const trigger = `<div class="wf-node trigger" data-node-id="trigger" style="left:${state.positions.trigger.x}px;top:${state.positions.trigger.y}px"><div class="wf-node-head"><span class="wf-node-id">trigger</span><span class="wf-node-type">事件入口</span></div><div class="wf-node-summary">规则触发器（事件 / 遥测 / 上下线）</div></div>`;
+      const trigger = `<button type="button" aria-pressed="false" class="wf-node trigger" data-node-id="trigger" style="left:${state.positions.trigger.x}px;top:${state.positions.trigger.y}px"><span class="wf-node-head"><span class="wf-node-id">trigger</span><span class="wf-node-type">事件入口</span></span><span class="wf-node-summary">规则触发器（事件 / 遥测 / 上下线）</span></button>`;
       const steps = state.flow.steps
         .map((step) => {
           const position = state.positions[step.id];
-          return `<div class="wf-node type-${esc(step.type)}" data-node-id="${esc(step.id)}" style="left:${position.x}px;top:${position.y}px"><div class="wf-node-head"><span class="wf-node-id">${esc(step.id)}</span><span class="wf-node-type">${esc(WORKFLOW_NODE_LABELS[step.type] || step.type)}</span></div><div class="wf-node-summary">${esc(nodeSummary(step))}</div></div>`;
+          return `<button type="button" aria-pressed="false" class="wf-node type-${esc(step.type)}" data-node-id="${esc(step.id)}" style="left:${position.x}px;top:${position.y}px"><span class="wf-node-head"><span class="wf-node-id">${esc(step.id)}</span><span class="wf-node-type">${esc(WORKFLOW_NODE_LABELS[step.type] || step.type)}</span></span><span class="wf-node-summary">${esc(nodeSummary(step))}</span></button>`;
         })
         .join("");
       canvas.innerHTML = `<svg class="wf-edges" aria-hidden="true"></svg>${trigger}${steps}`;
@@ -3998,7 +4343,7 @@
           selectNode(node.dataset.nodeId);
         });
         node.addEventListener("pointerdown", (event) => {
-          if (event.button !== 0) return;
+          if (event.button !== 0 || !event.isPrimary) return;
           const id = node.dataset.nodeId;
           const start = state.positions[id];
           if (!start) return;
@@ -4014,7 +4359,7 @@
           };
           const move = (moveEvent) => {
             const dragging = state.dragging;
-            if (!dragging || dragging.id !== id) return;
+            if (!dragging || dragging.id !== id || moveEvent.pointerId !== event.pointerId) return;
             const dx = moveEvent.clientX - dragging.startX;
             const dy = moveEvent.clientY - dragging.startY;
             if (Math.abs(dx) + Math.abs(dy) > 3) dragging.moved = true;
@@ -4025,13 +4370,13 @@
             node.style.top = `${position.y}px`;
             renderEdges();
           };
-          const up = () => {
-            window.removeEventListener("pointermove", move);
-            window.removeEventListener("pointerup", up);
-            if (state.dragging?.id === id) setTimeout(() => (state.dragging = null), 0);
+          const stop = () => {
+            node.removeEventListener("pointermove", move);
+            node.removeEventListener("lostpointercapture", stop);
+            if (state.dragging?.id === id) state.dragging = null;
           };
-          window.addEventListener("pointermove", move);
-          window.addEventListener("pointerup", up);
+          node.addEventListener("pointermove", move);
+          node.addEventListener("lostpointercapture", stop);
         });
       });
       if (state.selectedId) selectNode(state.selectedId);
@@ -4045,7 +4390,9 @@
       if (id !== "trigger" && !step) return;
       state.selectedId = id;
       canvas.querySelectorAll(".wf-node").forEach((node) => {
-        node.classList.toggle("selected", node.dataset.nodeId === id);
+        const selected = node.dataset.nodeId === id;
+        node.classList.toggle("selected", selected);
+        node.setAttribute("aria-pressed", String(selected));
       });
       editor.hidden = false;
       if (id === "trigger") {
@@ -4646,7 +4993,7 @@
             "点击右上角「新建工作流」，用表单 + 画布创建第一条规则；保存前会做 JSON 校验与图结构校验。",
             '<button class="primary" id="wf-empty-new">新建工作流</button>',
           )
-        : `<table><thead><tr><th>规则</th><th>状态</th><th>触发</th><th>模式</th><th>更新</th><th>操作</th></tr></thead><tbody>${items
+        : `<div class="table-scroll" tabindex="0" role="region" aria-label="工作流列表"><table><thead><tr><th>规则</th><th>状态</th><th>触发</th><th>模式</th><th>更新</th><th>操作</th></tr></thead><tbody>${items
             .map((workflow) => {
               const trigger = objectValue(workflow.trigger);
               const triggerText = `${trigger.kind || "?"}${trigger.eventName ? ` · ${trigger.eventName}` : ""}${trigger.eventType ? ` · ${trigger.eventType}` : ""}`;
@@ -4665,7 +5012,7 @@
                 </td>
               </tr>`;
             })
-            .join("")}</tbody></table>`,
+            .join("")}</tbody></table></div>`,
       {
         flush: true,
         actions:
@@ -4743,7 +5090,7 @@
         "在下方填写指令、调度类型与表达式创建第一条；创建、暂停、执行、取消都会通过 SSE 实时推送。",
       );
     }
-    return `<table><thead><tr><th>指令</th><th>调度</th><th>下次执行（任务时区）</th><th>上次执行</th><th>状态</th><th>操作</th></tr></thead><tbody>${items
+    return `<div class="table-scroll" tabindex="0" role="region" aria-label="定时任务列表"><table><thead><tr><th>指令</th><th>调度</th><th>下次执行（任务时区）</th><th>上次执行</th><th>状态</th><th>操作</th></tr></thead><tbody>${items
       .map((timer) => {
         const tz = timer.timezone || "UTC";
         const next = timer.nextRunAt
@@ -4757,14 +5104,14 @@
           <td class="muted">${last}</td>
           <td><span class="pill ${timer.status === "active" ? "ok" : "warn"}">${esc(timer.status)}</span></td>
           <td class="row table-actions">
-            <button class="ghost" data-timer-toggle="${esc(timer.timerId)}" data-status="${esc(timer.status)}">${timer.status === "active" ? "暂停" : "恢复"}</button>
+            <button class="ghost" data-timer-toggle="${esc(timer.timerId)}" data-status="${esc(timer.status)}"${["active", "paused"].includes(timer.status) ? "" : " disabled"}>${timer.status === "active" ? "暂停" : "恢复"}</button>
             <button class="ghost" data-timer-edit="${esc(timer.timerId)}">修改</button>
             <button class="ghost" data-timer-runs="${esc(timer.timerId)}">执行历史</button>
             <button class="ghost danger" data-timer-delete="${esc(timer.timerId)}">取消</button>
           </td>
         </tr>`;
       })
-      .join("")}</tbody></table>`;
+      .join("")}</tbody></table></div>`;
   }
 
   function timerEventRow(evt, tzById) {
@@ -4976,15 +5323,16 @@
   async function renderSchedules(view) {
     const data = await api("/timers?limit=200");
     const items = data.items || [];
+    if (!view.isConnected) return;
     state.timers = items;
     view.innerHTML = `
-      ${panel("定时任务", "nextRunAt 按任务自身 timezone 显示；修改 / 暂停 / 恢复 / 取消全部接线", `<div id="timers-body">${timerRowsBody(items)}</div>`, {
+      ${panel("定时任务", "下次执行时间按各任务的时区显示", `<div id="timers-body">${timerRowsBody(items)}</div>`, {
         flush: true,
         actions: `<span class="pill" id="timer-count">${items.length} 条</span><button class="ghost" id="timer-refresh">刷新</button>`,
       })}
       ${panel(
         "实时事件",
-        "GET /api/timers/events（SSE）· 100ms 合并一批渲染 · 断线指数退避重连",
+        "跟踪任务状态变化，连接中断后自动重试",
         `<div class="sse-toolbar"><span id="sse-state" class="pill">连接中…</span><button class="ghost" id="sse-retry" hidden>重新连接</button><span class="muted" id="sse-count">0 条</span><span class="muted" id="sse-stats">等待事件…</span><button class="ghost" id="sse-clear">清空</button></div><div class="event-feed" id="timer-feed">${richEmpty("等待定时任务事件", "创建、暂停、执行、完成、取消都会实时推送；断线后自动重连，最多 5 次。")}</div>`,
         { flush: true },
       )}
@@ -5004,22 +5352,27 @@
         </div>`,
       )}`;
 
+    let timerRevision = 0;
     const refresh = async () => {
+      const revision = ++timerRevision;
       try {
         const latest = await api("/timers?limit=200");
+        if (!view.isConnected || revision !== timerRevision) return;
         const nextItems = latest.items || [];
+        tzById.clear();
+        for (const timer of nextItems) tzById.set(timer.timerId, timer.timezone || "UTC");
         state.timers = nextItems;
         const body = view.querySelector("#timers-body");
         if (body) body.innerHTML = timerRowsBody(nextItems);
         const count = view.querySelector("#timer-count");
         if (count) count.textContent = `${nextItems.length} 条`;
-        bindTimerActions(view, nextItems);
+        bindTimerActions(view, nextItems, refresh);
       } catch (error) {
         failToast(error);
       }
     };
 
-    bindTimerActions(view, items);
+    bindTimerActions(view, items, refresh);
     view.querySelector("#timer-refresh").addEventListener("click", refresh);
 
     const create = view.querySelector("#timer-create");
@@ -5139,6 +5492,9 @@
       stream.start();
     });
     view.querySelector("#sse-clear").addEventListener("click", () => {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+      pending = [];
       feed.innerHTML = richEmpty("已清空显示", "新事件仍会继续推送。");
       rendered = 0;
       batches = 0;
@@ -5147,7 +5503,7 @@
     });
   }
 
-  function bindTimerActions(scope, items) {
+  function bindTimerActions(scope, items, refresh) {
     scope.querySelectorAll("[data-timer-toggle]").forEach((button) => {
       button.addEventListener("click", async () => {
         const next = button.dataset.status === "active" ? "paused" : "active";
@@ -5158,6 +5514,7 @@
             body: { status: next },
           });
           toast(next === "paused" ? "定时任务已暂停" : "定时任务已恢复", "success");
+          await refresh();
         } catch (error) {
           failToast(error);
         } finally {
@@ -5184,7 +5541,7 @@
         try {
           await api(`/timers/${encodeURIComponent(timer.timerId)}`, { method: "DELETE" });
           toast(`定时任务已取消：${timer.timerId}`, "success");
-          button.disabled = true;
+          await refresh();
         } catch (error) {
           failToast(error);
         }
@@ -5309,7 +5666,7 @@
       "日志文件",
       "JSONL，按天切分；查看尾部 200 行或直接下载",
       `<div id="log-error"></div>
-      <table><thead><tr><th>文件</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>${items
+      <div class="table-scroll" tabindex="0" role="region" aria-label="运行日志文件"><table><thead><tr><th>文件</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead><tbody>${items
         .map(
           (file) => `<tr>
             <td class="mono">${esc(file.name)}</td>
@@ -5318,7 +5675,7 @@
             <td class="row table-actions"><button class="ghost" data-log-tail="${esc(file.name)}">加载尾部</button><button class="primary" data-log-download="${esc(file.name)}">下载</button></td>
           </tr>`,
         )
-        .join("")}</tbody></table>
+        .join("")}</tbody></table></div>
       <h3 class="section-title">尾部预览 <span class="muted small" id="log-caption">（选择文件后加载）</span></h3>
       <pre class="json" id="log-tail" style="max-height:520px">（尚未加载）</pre>`,
       {
@@ -5331,25 +5688,37 @@
     const caption = view.querySelector("#log-caption");
     const auto = view.querySelector("#log-auto");
     let activeName = items[0]?.name || null;
+    let revision = 0;
+    let loading = false;
     const load = async (name, quiet = false) => {
+      if (quiet && loading) return;
+      const request = ++revision;
+      const current = () => tail.isConnected && revision === request;
+      loading = true;
       activeName = name;
       if (caption) caption.textContent = `${name}${auto?.checked ? " · 自动刷新 2s" : ""}`;
       if (!quiet) tail.textContent = "加载中…";
       try {
         const data = await api(`/logs/tail?file=${encodeURIComponent(name)}&lines=200`);
+        if (!current()) return;
+        const follow = !quiet || tail.scrollHeight - tail.scrollTop - tail.clientHeight < 30;
         const text = (data.lines || []).join("\n") || "（空文件）";
         if (tail.textContent !== text) tail.textContent = text;
-        tail.scrollTop = tail.scrollHeight;
+        if (follow) tail.scrollTop = tail.scrollHeight;
       } catch (error) {
+        if (!current()) return;
         tail.innerHTML = errorBox(error);
         if (auto) auto.checked = false;
         if (logTimer) {
           clearInterval(logTimer);
           logTimer = null;
         }
+      } finally {
+        if (request === revision) loading = false;
       }
     };
     const restartTimer = () => {
+      if (!view.isConnected) return;
       if (logTimer) {
         clearInterval(logTimer);
         logTimer = null;
@@ -5577,82 +5946,94 @@
     };
     const toolAll = view.querySelector("#set-tools-all");
     const toolChecks = Array.from(view.querySelectorAll(".settings-tool"));
-    const syncToolAll = () => {
-      if (toolAll) toolAll.checked = toolChecks.every((box) => box.checked);
-    };
-    toolChecks.forEach((box) =>
-      box.addEventListener("change", () => {
-        if (box.checked === false && toolAll) toolAll.checked = false;
-        syncToolAll();
-      }),
-    );
-    toolAll?.addEventListener("change", () => {
-      toolChecks.forEach((box) => {
-        box.checked = toolAll.checked;
-      });
-    });
-
-    const save = async (event) => {
-      event.preventDefault();
-      statusNode.innerHTML = "";
+    const readWhitelist = toolAll ? bindToolWhitelist(toolAll, toolChecks, configuredTools) : null;
+    const saveButton = view.querySelector("#settings-save");
+    const readFields = () => {
       const number = (id, name) => {
         const value = Number(view.querySelector(id).value);
         if (!Number.isFinite(value)) throw new Error(`${name} 不是数字`);
         return value;
       };
+      return {
+        agent: {
+          provider: view.querySelector("#set-agent-provider").value,
+          baseUrl: view.querySelector("#set-agent-base").value.trim(),
+          model: view.querySelector("#set-agent-model").value.trim(),
+          temperature: number("#set-agent-temp", "temperature"),
+          maxTokens: number("#set-agent-max", "maxTokens"),
+        },
+        mqtt: {
+          brokerUrl: view.querySelector("#set-mqtt-url").value.trim(),
+          clientId: view.querySelector("#set-mqtt-client").value.trim(),
+          keepAliveSeconds: number("#set-mqtt-keepalive", "keepAliveSeconds"),
+          reconnectPeriodMs: number("#set-mqtt-reconnect", "reconnectPeriodMs"),
+          autoReconnect: view.querySelector("#set-mqtt-auto").checked,
+          cleanStart: view.querySelector("#set-mqtt-clean").checked,
+          username: view.querySelector("#set-mqtt-user").value.trim(),
+        },
+        voice: {
+          enabled: view.querySelector("#set-voice-enabled").checked,
+          provider: view.querySelector("#set-voice-provider").value,
+          asrSampleRate: number("#set-voice-rate", "asrSampleRate"),
+        },
+      };
+    };
+    let initial = readFields();
+    let initialWhitelist = readWhitelist?.();
+    const save = async (event) => {
+      event.preventDefault();
+      if (saveButton.disabled) return;
+      statusNode.innerHTML = "";
+      saveButton.disabled = true;
       try {
+        const fields = readFields();
+        const changed = (section) => Object.fromEntries(
+          Object.entries(fields[section]).filter(([key, value]) => value !== initial[section][key]),
+        );
         const patch = {
-          models: {
-            agent: {
-              provider: view.querySelector("#set-agent-provider").value,
-              baseUrl: view.querySelector("#set-agent-base").value.trim(),
-              model: view.querySelector("#set-agent-model").value.trim(),
-              temperature: number("#set-agent-temp", "temperature"),
-              maxTokens: number("#set-agent-max", "maxTokens"),
-            },
-          },
-          mqtt: data.managedDemoMqtt ? undefined : {
-            brokerUrl: view.querySelector("#set-mqtt-url").value.trim(),
-            clientId: view.querySelector("#set-mqtt-client").value.trim(),
-            keepAliveSeconds: number("#set-mqtt-keepalive", "keepAliveSeconds"),
-            reconnectPeriodMs: number("#set-mqtt-reconnect", "reconnectPeriodMs"),
-            autoReconnect: view.querySelector("#set-mqtt-auto").checked,
-            cleanStart: view.querySelector("#set-mqtt-clean").checked,
-            username: view.querySelector("#set-mqtt-user").value.trim(),
-          },
-          voice: {
-            enabled: view.querySelector("#set-voice-enabled").checked,
-            provider: view.querySelector("#set-voice-provider").value,
-            asrSampleRate: number("#set-voice-rate", "asrSampleRate"),
-          },
+          models: { agent: changed("agent") },
+          // 一键演示自行管理 broker：写入保存的凭据会让网关连不上临时端口（DORM_CHECK_TIMEOUT）
+          mqtt: data.managedDemoMqtt ? {} : changed("mqtt"),
+          voice: changed("voice"),
         };
         const agentKey = view.querySelector("#set-agent-key").value.trim();
         if (agentKey) patch.models.agent.apiKey = agentKey;
         else if (view.querySelector("#set-agent-key-clear").checked) patch.models.agent.apiKey = null;
-        if (patch.mqtt) {
-          const mqttPassword = view.querySelector("#set-mqtt-password").value;
-          if (mqttPassword) patch.mqtt.password = mqttPassword;
-          else if (view.querySelector("#set-mqtt-password-clear").checked) patch.mqtt.password = null;
+        const mqttPassword = data.managedDemoMqtt ? "" : view.querySelector("#set-mqtt-password").value;
+        if (mqttPassword) patch.mqtt.password = mqttPassword;
+        else if (!data.managedDemoMqtt && view.querySelector("#set-mqtt-password-clear").checked) patch.mqtt.password = null;
+        const selected = readWhitelist?.();
+        if (toolAll && JSON.stringify(selected) !== JSON.stringify(initialWhitelist)) {
+          if (!toolAll.checked && selected.length === 0) {
+            throw new Error("至少选择一个工具，或明确选择「全部允许」");
+          }
+          patch.permissions = { tools: selected };
         }
-        if (tools.length > 0) {
-          const selected = toolChecks.filter((box) => box.checked).map((box) => box.value);
-          if (selected.length === 0) throw new Error("工具白名单不能全部取消；空白名单表示全部允许");
-          patch.permissions = { tools: selected.length === toolChecks.length ? [] : selected };
+        if (![patch.models.agent, patch.mqtt, patch.voice, patch.permissions].some((section) =>
+          section && Object.keys(section).length > 0
+        )) {
+          statusNode.innerHTML = '<div class="notice">没有需要保存的改动。</div>';
+          return;
         }
         const result = await saveConfigPatch(patch);
-        key.value = "";
+        initial = fields;
+        initialWhitelist = selected;
+        for (const selector of ["#set-agent-key", "#set-mqtt-password"]) view.querySelector(selector).value = "";
+        for (const selector of ["#set-agent-key-clear", "#set-mqtt-password-clear"]) view.querySelector(selector).checked = false;
         statusNode.innerHTML = restartRequiredNotice(result);
         toast("配置已保存", "success");
       } catch (error) {
         statusNode.innerHTML = errorBox(error);
         failToast(error);
+      } finally {
+        saveButton.disabled = false;
       }
     };
     view.querySelector("#settings-form").addEventListener("submit", save);
     view.querySelector("#settings-test").addEventListener("click", async () => {
       statusNode.innerHTML = '<div class="empty"><span class="spinner"></span> 正在探测 /api/health…</div>';
       try {
-        const health = await api("/health");
+        const health = await api("/health", { acceptDegradedHealth: true });
         const checks = health.checks || {};
         statusNode.innerHTML = `<div class="notice">健康状态 <strong>${esc(health.status)}</strong> · database ${checks.database?.ready ? "ready" : "down"} · mqtt ${checks.mqtt?.ready ? "connected" : "offline"} · uptime ${Math.round((health.uptimeMs || 0) / 1000)} s</div>`;
       } catch (error) {
@@ -5665,25 +6046,170 @@
 
   async function renderA2a(view) {
     let data = null;
+    let tasks = null;
     let failure = null;
     try {
-      data = await api("/a2a/agents");
+      [data, tasks] = await Promise.all([api("/a2a/agents"), api("/a2a/tasks?limit=20")]);
     } catch (error) {
       failure = error;
     }
+    const agents = asArray(data?.agents);
+    const history = asArray(tasks?.tasks);
+    const inbound = data?.inbound || {};
     view.innerHTML = `
-      <div class="notice">A2A 属于 LU-08 的设计边界：本轮没有接其他 Agent。这里的接口返回 <span class="badge-code">implemented=false</span>，不伪造在线列表。</div>
+      <div class="notice">A2A 协作已启用：本网关的 Agent Card 在 <a href="/.well-known/agent-card.json" target="_blank" rel="noreferrer">/.well-known/agent-card.json</a>，JSON-RPC 端点为 <span class="badge-code">POST /a2a</span>。${inbound.enabled ? "入站 Bearer 鉴权已开启。" : "入站未开启：设置 DEVICE_AGENT_A2A_TOKEN 后重启网关。"}</div>
       ${panel(
-        "已发现的 Agent",
-        failure ? "" : `implemented=${data?.implemented === true ? "true" : "false"}`,
-        failure ? errorBox(failure) : empty("0 个（A2A 未实现）"),
+        "协作 Agent",
+        `${agents.length} 个`,
+        failure
+          ? errorBox(failure)
+          : agents.length
+            ? `<div class="table-scroll" tabindex="0" role="region" aria-label="协作 Agent"><table><thead><tr><th>ID</th><th>名称</th><th>端点</th><th>最近状态</th><th>操作</th></tr></thead><tbody>${agents
+                .map(
+                  (agent) => `<tr>
+                    <td class="mono">${esc(agent.id)}</td>
+                    <td>${esc(agent.name)}</td>
+                    <td class="mono truncate" title="${esc(agent.url)}">${esc(agent.url)}</td>
+                    <td>${esc(agent.lastStatus == null ? "未调用" : agent.lastStatus === 0 ? "网络错误" : String(agent.lastStatus))}${agent.lastCheckedAt ? `<div class="muted">${esc(fmtTime(agent.lastCheckedAt))}</div>` : ""}</td>
+                    <td class="table-actions">
+                      <button class="ghost" data-a2a-send="${esc(agent.id)}">发消息</button>
+                      <button class="ghost danger" data-a2a-delete="${esc(agent.id)}">删除</button>
+                    </td>
+                  </tr>`,
+                )
+                .join("")}</tbody></table></div>`
+            : empty("还没有登记协作 Agent。远端需要暴露 POST /a2a（JSON-RPC message/send）。"),
+        { actions: `<button class="primary" id="a2a-add">新增 Agent</button>` },
+      )}
+      ${panel(
+        "最近任务",
+        `${history.length} 条`,
+        history.length
+          ? `<div class="table-scroll" tabindex="0" role="region" aria-label="协作任务历史"><table><thead><tr><th>时间</th><th>方向</th><th>Agent</th><th>状态</th><th>请求</th><th>响应</th></tr></thead><tbody>${history
+              .map(
+                (task) => `<tr>
+                  <td class="muted">${esc(fmtTime(task.createdAt))}</td>
+                  <td>${esc(task.direction === "inbound" ? "入站" : "出站")}</td>
+                  <td class="mono">${esc(task.agentId || "—")}</td>
+                  <td>${esc(task.state)}</td>
+                  <td class="truncate" title="${esc(task.requestText)}">${esc(String(task.requestText || "").slice(0, 80))}</td>
+                  <td class="truncate" title="${esc(task.responseText || task.errorText || "")}">${esc(String(task.responseText || task.errorText || "").slice(0, 80))}</td>
+                </tr>`,
+              )
+              .join("")}</tbody></table></div>`
+          : empty("还没有 A2A 任务。"),
       )}`;
+
+    view.querySelector("#a2a-add")?.addEventListener("click", () => openA2aAddModal());
+    view.querySelectorAll("[data-a2a-send]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const agent = agents.find((item) => item.id === button.dataset.a2aSend);
+        if (agent) openA2aSendModal(agent);
+      });
+    });
+    view.querySelectorAll("[data-a2a-delete]").forEach((button) => {
+      button.addEventListener("click", async () => {
+        const agent = agents.find((item) => item.id === button.dataset.a2aDelete);
+        if (!agent) return;
+        const ok = await confirmAction({
+          title: "删除协作 Agent",
+          message: `将删除「${agent.name}」的登记，不会影响远端服务。`,
+          detail: `DELETE /api/a2a/agents/${agent.id}`,
+          confirmText: "删除",
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          await api(`/a2a/agents/${encodeURIComponent(agent.id)}`, { method: "DELETE" });
+          toast(`已删除 ${agent.id}`, "success");
+          renderRoute();
+        } catch (error) {
+          toast(error instanceof Error ? error.message : String(error), "error");
+        }
+      });
+    });
+  }
+
+  function openA2aAddModal() {
+    const root = openModal({
+      title: "新增协作 Agent",
+      sub: "远端需暴露 POST /a2a（JSON-RPC message/send）",
+      width: 680,
+      body: `
+        <div class="grid-2">
+          <label class="field"><span>名称</span><input id="a2a-name" placeholder="宿舍边缘 Agent" autofocus /></label>
+          <label class="field"><span>ID（可选）</span><input id="a2a-id" placeholder="peer-dorm" /></label>
+        </div>
+        <label class="field"><span>端点 URL</span><input id="a2a-url" placeholder="http://127.0.0.1:3200" /></label>
+        <label class="field"><span>Bearer token（可选）</span><input id="a2a-token" type="password" autocomplete="new-password" placeholder="远端要求的 token" /></label>
+        <label class="field"><span>说明</span><input id="a2a-desc" placeholder="用途 / 场景" /></label>`,
+      footer: `<button class="ghost" data-modal-close>取消</button><button class="primary" id="a2a-create">保存</button>`,
+    });
+    root.querySelector("#a2a-create").addEventListener("click", async () => {
+      const name = root.querySelector("#a2a-name").value.trim();
+      const url = root.querySelector("#a2a-url").value.trim();
+      const id = root.querySelector("#a2a-id").value.trim();
+      const token = root.querySelector("#a2a-token").value;
+      const description = root.querySelector("#a2a-desc").value.trim();
+      if (!name || !url) {
+        toast("名称和端点 URL 必填", "error");
+        return;
+      }
+      try {
+        await api("/a2a/agents", {
+          method: "POST",
+          body: { name, url, ...(id ? { id } : {}), ...(token ? { token } : {}), description },
+        });
+        toast("协作 Agent 已登记", "success");
+        closeModal();
+        renderRoute();
+      } catch (error) {
+        toast(error instanceof Error ? error.message : String(error), "error");
+      }
+    });
+  }
+
+  function openA2aSendModal(agent) {
+    const root = openModal({
+      title: `向 ${agent.name} 发消息`,
+      sub: `POST /api/a2a/agents/${agent.id}/message`,
+      width: 680,
+      body: `
+        <label class="field"><span>消息</span><textarea id="a2a-message" rows="5" autofocus>请汇报你负责场景的当前功率与限电状态。</textarea></label>
+        <div id="a2a-reply"></div>`,
+      footer: `<button class="ghost" data-modal-close>关闭</button><button class="primary" id="a2a-send">发送</button>`,
+    });
+    root.querySelector("#a2a-send").addEventListener("click", async () => {
+      const message = root.querySelector("#a2a-message").value.trim();
+      const reply = root.querySelector("#a2a-reply");
+      if (!message) {
+        toast("消息不能为空", "error");
+        return;
+      }
+      reply.innerHTML = `<div class="empty"><span class="spinner"></span> 等待远端回答…</div>`;
+      try {
+        const data = await api(`/a2a/agents/${encodeURIComponent(agent.id)}/message`, {
+          method: "POST",
+          body: { message },
+        });
+        const task = data?.task || {};
+        reply.innerHTML = panel(
+          "远端回答",
+          `${task.state || "completed"} · ${task.id || ""}`,
+          `<pre class="json">${esc(task.responseText || task.errorText || "（空）")}</pre>`,
+          { heading: 3 },
+        );
+        toast("A2A 任务已完成", "success");
+      } catch (error) {
+        reply.innerHTML = errorBox(error);
+      }
+    });
   }
 
   // ------------------------------------------------------------------ 关于
 
   async function renderAbout(view) {
-    const [version, health] = await Promise.all([api("/version"), api("/health")]);
+    const [version, health] = await Promise.all([api("/version"), api("/health", { acceptDegradedHealth: true })]);
     const checks = health.checks || {};
     view.innerHTML = `
       <div class="cards">
@@ -5695,7 +6221,7 @@
       ${panel(
         "运行态",
         "",
-        `<table><tbody>
+        `<table class="diagnostics-table"><tbody>
           <tr><th>home</th><td class="mono">${esc(version.home)}</td></tr>
           <tr><th>cloud</th><td class="mono">${esc(version.cloud)}</td></tr>
           <tr><th>iotPlatform</th><td class="mono">${esc(version.iotPlatform)}</td></tr>
@@ -5727,16 +6253,14 @@
       location.replace("/workspace/monitoring");
       return;
     }
-    try {
-      await loadProducts();
-    } catch (error) {
-      document.querySelector("#view").innerHTML = errorBox(error);
-      return;
-    }
-    const health = await api("/health").catch(() => null);
+    renderShell();
+    const [, health] = await Promise.allSettled([
+      loadProducts(),
+      api("/health", { acceptDegradedHealth: true }),
+    ]);
+    const ready = health.status === "fulfilled" && health.value?.status === "ok";
     const gatewayState = document.querySelector("#gateway-state");
     if (gatewayState) {
-      const ready = health?.status === "ok";
       gatewayState.className = `pill ${ready ? "ok" : "warn"}`;
       gatewayState.textContent = ready ? "网关就绪" : "降级运行";
     }

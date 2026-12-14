@@ -1,10 +1,7 @@
 /**
  * SSO 两个端点的验收：`GET /api/auth/login-url` 与 `GET /api/auth/callback`。
  *
- * 三条验收口径（任务书 / 指南 7.5）：
- *   1. 未配置 SSO → 两个端点都是 501 + `SSO_NOT_CONFIGURED`（不许假装成功）
- *   2. 配置后 login-url 返回带 state 的授权 URL；state 随机、一次性、10 分钟过期
- *   3. 回调 state 不对 → 400；state 合法 → 签发 da_console_session 并 302 到 /workspace/monitoring
+ * 验证授权 URL 与一次性 state 脚手架、公开端点的 501 响应及口令登录回归。
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -16,14 +13,7 @@ import { loadDefaultDeviceAgentConfig } from "@device-agent/shared/device-agent-
 import { CONSOLE_COOKIE_NAME, ConsoleAuth, isConsolePublicPath } from "./console-auth";
 import { createHealthRegistry } from "./health";
 import { createHttpServer, type HttpServerHandle } from "./http-server";
-import {
-  readSsoConfig,
-  SSO_CALLBACK_REDIRECT,
-  SSO_ERRORS,
-  SSO_STATE_TTL_MS,
-  SsoService,
-  SsoStateStore,
-} from "./sso";
+import { readSsoConfig, SSO_ERRORS, SSO_STATE_TTL_MS, SsoService, SsoStateStore } from "./sso";
 
 const homes: string[] = [];
 const servers: HttpServerHandle[] = [];
@@ -165,7 +155,7 @@ describe("sso service", () => {
     expect(login.expiresAt).toBe(1_000 + SSO_STATE_TTL_MS);
   });
 
-  test("回调状态机：合法 state → 签发；重放/缺失/过期/缺 code 分别报错", () => {
+  test("回调状态机校验参数，有效参数仍需 IdP 验证", () => {
     let now = 1_000;
     const sso = new SsoService({ config: config(), now: () => now });
     const login = sso.createLoginUrl("http://127.0.0.1:3000");
@@ -192,13 +182,12 @@ describe("sso service", () => {
     expect(replay.code).toBe(SSO_ERRORS.STATE_INVALID);
 
     const fresh = sso.createLoginUrl("http://127.0.0.1:3000");
-    const ok = sso.handleCallback(
+    const unverified = sso.handleCallback(
       new URL(`http://127.0.0.1:3000/api/auth/callback?state=${fresh.state}&code=abc`),
     );
-    expect(ok.ok).toBe(true);
-    expect(ok.status).toBe(302);
-    expect(ok.user).toBe("admin");
-    expect(ok.redirectTo).toBe(SSO_CALLBACK_REDIRECT);
+    expect(unverified.ok).toBe(false);
+    expect(unverified.status).toBe(501);
+    expect(unverified.code).toBe(SSO_ERRORS.VERIFICATION_UNAVAILABLE);
 
     // 过期 state：换一个未被消耗的，时间推过 TTL
     const later = sso.createLoginUrl("http://127.0.0.1:3000");
@@ -220,7 +209,7 @@ describe("sso service", () => {
     expect(result.details?.error).toBe("access_denied");
   });
 
-  test("未配置时 handleCallback 也是 501，不是 302", () => {
+  test("未配置时 handleCallback 返回 501", () => {
     const sso = new SsoService({
       configIssue: {
         status: 501,
@@ -252,43 +241,41 @@ describe("sso http endpoints", () => {
     expect(loginUrl.status).toBe(501);
     expect((await loginUrl.json()).code).toBe(SSO_ERRORS.NOT_CONFIGURED);
 
-    const callback = await fetch(`${server.url}/api/auth/callback?state=x&code=y`);
+    const callback = await fetch(`${server.url}/api/auth/callback`);
     expect(callback.status).toBe(501);
     expect((await callback.json()).code).toBe(SSO_ERRORS.NOT_CONFIGURED);
   });
 
-  test("已配置：login-url 返回 URL；错误 state 400；正确 state 302 + 会话 cookie", async () => {
-    const server = startServer(new SsoService({ config: config() }));
-
-    const loginUrl = await fetch(`${server.url}/api/auth/login-url`);
-    expect(loginUrl.status).toBe(200);
-    const login = (await loginUrl.json()) as { mode: string; url: string; state: string };
-    expect(login.mode).toBe("sso");
-    expect(login.url.startsWith("https://idp.example.com/authorize?")).toBe(true);
-    expect(login.url).toContain(`state=${encodeURIComponent(login.state)}`);
-
-    const wrong = await fetch(`${server.url}/api/auth/callback?state=forged&code=abc`, {
-      redirect: "manual",
+  test("配置 SSO 后两个端点仍返回 501，口令登录正常", async () => {
+    const sso = new SsoService({
+      env: {
+        DEVICE_AGENT_SSO_ISSUER: "https://idp.example.com",
+        DEVICE_AGENT_SSO_CLIENT_ID: "device-agent",
+      },
     });
-    expect(wrong.status).toBe(400);
-    expect((await wrong.json()).code).toBe(SSO_ERRORS.STATE_INVALID);
+    const server = startServer(sso);
+    expect(sso.isConfigured()).toBe(true);
 
-    // 重新取一次 state（上面的错误回调不会消耗任何状态）
-    const second = (await (await fetch(`${server.url}/api/auth/login-url`)).json()) as {
-      state: string;
-    };
-    const callback = await fetch(
-      `${server.url}/api/auth/callback?state=${encodeURIComponent(second.state)}&code=accepted`,
-      { redirect: "manual" },
-    );
-    expect(callback.status).toBe(302);
-    expect(callback.headers.get("location")).toBe(SSO_CALLBACK_REDIRECT);
-    const setCookie = callback.headers.get("set-cookie") ?? "";
+    for (const path of ["/api/auth/login-url", "/api/auth/callback"]) {
+      const response = await fetch(`${server.url}${path}`, { redirect: "manual" });
+      expect(response.status).toBe(501);
+      expect((await response.json()).code).toBe(SSO_ERRORS.VERIFICATION_UNAVAILABLE);
+      expect(response.headers.get("location")).toBeNull();
+      expect(response.headers.get("set-cookie")).toBeNull();
+    }
+    expect(sso.pendingStates()).toBe(0);
+
+    const login = await fetch(`${server.url}/api/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ username: "admin", password: "correct-horse" }),
+    });
+    expect(login.status).toBe(200);
+    const setCookie = login.headers.get("set-cookie") ?? "";
     expect(setCookie).toContain(`${CONSOLE_COOKIE_NAME}=`);
     expect(setCookie).toContain("HttpOnly");
     expect(setCookie).toContain("SameSite=Lax");
 
-    // 用回调下发的 cookie 调 /api/auth/state，证明会话真的签发了
     const cookie = setCookie.split(";")[0];
     const stateResponse = await fetch(`${server.url}/api/auth/state`, {
       headers: { cookie },
@@ -296,14 +283,6 @@ describe("sso http endpoints", () => {
     const stateBody = (await stateResponse.json()) as { authenticated: boolean; user?: string };
     expect(stateBody.authenticated).toBe(true);
     expect(stateBody.user).toBe("admin");
-
-    // 同一个 state 重放 → 400
-    const replay = await fetch(
-      `${server.url}/api/auth/callback?state=${encodeURIComponent(second.state)}&code=accepted`,
-      { redirect: "manual" },
-    );
-    expect(replay.status).toBe(400);
-    expect((await replay.json()).code).toBe(SSO_ERRORS.STATE_INVALID);
   });
 
   test("回调在鉴权豁免名单里（否则跳转链路自己就被 401 拦下）", () => {

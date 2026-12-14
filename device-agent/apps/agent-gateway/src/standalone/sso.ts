@@ -1,22 +1,6 @@
 /**
- * 跳转式单点登录（SSO）：`GET /api/auth/login-url` 与 `GET /api/auth/callback`。
- *
- * 契约来源（老师指南 07 章 7.5 + 10 章 10.2）：
- *   - `/auth/login-url`：跳转式登录，返回带 `state` 的授权 URL
- *   - `/auth/callback`：SSO 回调，校验 `state` 后签发 `da_console_session`，302 回监控页
- *
- * 三个刻意的设计：
- *   1. **未配置不假装成功**：`DEVICE_AGENT_SSO_ISSUER` / `DEVICE_AGENT_SSO_CLIENT_ID`
- *      缺失时两个端点都返回 501 + `SSO_NOT_CONFIGURED`；配了但 URL 非法返回
- *      `SSO_MISCONFIGURED`。绝不用 200 + 空 URL 糊弄前端（那会让跳转链路白跳一次）。
- *   2. **state 一次性 + 10 分钟过期**：单机场景用内存 `Map` 就够（多副本要换 Redis/表）。
- *      校验成功即删除，重放同一 state 直接 400。
- *   3. **口令登录不受影响**：SSO 打开时 `POST /api/auth/login` 仍然可用，
- *      否则口令被 SSO 接管后就无法应急登录（运维后门不能因为接了 IdP 就消失）。
- *
- * 安全边界（如实记录）：本实现校验 state + 要求授权码非空后签发会话；
- * 与真实 IdP 交换 `code`（token endpoint + JWT 验签）不在课程范围内，
- * 因为课程环境没有可用的 IdP。接真实 IdP 时在 `handleCallback` 里补一步 code exchange。
+ * 跳转式单点登录（SSO）的配置、授权 URL 和一次性 state 脚手架。
+ * 公开端点在实现 IdP 授权码交换及身份校验前均返回 501。
  */
 import { randomBytes } from "node:crypto";
 
@@ -26,14 +10,13 @@ export const SSO_STATE_TTL_MS = 10 * 60 * 1000;
 /** 待校验 state 的内存上限：超出后先清过期项，再淘汰最旧的一条（防内存被打爆）。 */
 export const SSO_MAX_PENDING_STATES = 512;
 
-/** SSO 成功后的落地页（指南 10.2 的监控页）。 */
-export const SSO_CALLBACK_REDIRECT = "/workspace/monitoring";
-
 export const SSO_ERRORS = {
   /** 未配置 issuer / clientId：501 */
   NOT_CONFIGURED: "SSO_NOT_CONFIGURED",
   /** 配了但值非法（issuer 不是绝对 URL 等）：501 */
   MISCONFIGURED: "SSO_MISCONFIGURED",
+  /** 已配置但未实现 IdP 身份校验：501 */
+  VERIFICATION_UNAVAILABLE: "SSO_VERIFICATION_UNAVAILABLE",
   /** 回调缺 state：400 */
   STATE_MISSING: "SSO_STATE_MISSING",
   /** state 不存在 / 已被用过（重放）：400 */
@@ -65,8 +48,7 @@ export interface SsoConfig {
 }
 
 export interface SsoConfigIssue {
-  /** HTTP 状态码：未配置/配错都是 501（能力缺失，不是客户端的错） */
-  status: number;
+  status: 501;
   code: SsoErrorCode;
   message: string;
 }
@@ -114,7 +96,7 @@ export function readSsoConfig(
         status: 501,
         code: SSO_ERRORS.NOT_CONFIGURED,
         message:
-          "SSO is not configured: set DEVICE_AGENT_SSO_ISSUER and DEVICE_AGENT_SSO_CLIENT_ID to enable redirect sign-in.",
+          "SSO configuration requires DEVICE_AGENT_SSO_ISSUER and DEVICE_AGENT_SSO_CLIENT_ID.",
       },
     };
   }
@@ -252,18 +234,13 @@ export interface SsoLoginUrl {
   expiresAt: number;
 }
 
-/**
- * 回调结果：单结构 + 可选字段（`strict:false` 下判别式不窄化）。
- * `ok === true` 时 `user` / `redirectTo` 必有值；否则 `code` / `message` 必有值。
- */
+/** 回调校验脚手架仅返回错误，公开端点尚未开放。 */
 export interface SsoCallbackResult {
-  ok: boolean;
+  ok: false;
   status: number;
-  code?: string;
-  message?: string;
+  code: SsoErrorCode;
+  message: string;
   details?: Record<string, unknown>;
-  user?: string;
-  redirectTo?: string;
 }
 
 export interface SsoServiceOptions {
@@ -312,9 +289,15 @@ export class SsoService {
     return this.config !== undefined && this.configIssue === undefined;
   }
 
-  /** 未配置时端点据此回 501；已配置返回 undefined。 */
-  issue(): SsoConfigIssue | undefined {
-    return this.configIssue;
+  /** 配置完整后仍需实现身份验证，公开端点才能启用。 */
+  issue(): SsoConfigIssue {
+    return (
+      this.configIssue ?? {
+        status: 501,
+        code: SSO_ERRORS.VERIFICATION_UNAVAILABLE,
+        message: "SSO is unavailable until identity provider verification is implemented.",
+      }
+    );
   }
 
   /** 待校验 state 数量（诊断用）。 */
@@ -345,7 +328,7 @@ export class SsoService {
   }
 
   /**
-   * 校验回调：IdP error → state → code，全过才签发会话（由 HTTP 层写 cookie）。
+   * 校验回调参数。参数有效后仍需 IdP 交换授权码并验证身份。
    * state 在 code 校验之前就被消耗：带合法 state 但缺 code 的回调也不能留着重放。
    */
   handleCallback(url: URL, now: number = this.now()): SsoCallbackResult {
@@ -401,12 +384,8 @@ export class SsoService {
       return failure(400, SSO_ERRORS.CODE_MISSING, "query parameter code is required.");
     }
 
-    return {
-      ok: true,
-      status: 302,
-      user: config.username,
-      redirectTo: SSO_CALLBACK_REDIRECT,
-    };
+    const issue = this.issue();
+    return failure(issue.status, issue.code, issue.message);
   }
 }
 

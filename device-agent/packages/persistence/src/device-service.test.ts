@@ -42,8 +42,8 @@ afterAll(() => {
 });
 
 describe("建表", () => {
-  test("27 张业务表就绪", () => {
-    expect(countUserTables(handle)).toBe(27);
+  test("29 张业务表就绪", () => {
+    expect(countUserTables(handle)).toBe(29);
   });
 
   test("checkHealth 只做 SELECT 1", () => {

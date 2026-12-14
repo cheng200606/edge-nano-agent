@@ -36,6 +36,13 @@
       "when": 1796732894334,
       "tag": "0004_power-intelligence",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796744600000,
+      "tag": "0005_a2a",
+      "breakpoints": true
     }
   ]
 }

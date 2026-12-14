@@ -148,6 +148,8 @@ describe("工具描述符", () => {
       "delete_workflow",
       // 技能组
       "use_skill",
+      // A2A 协作组
+      "a2a_delegate",
     ] as const;
 
     const missing = REAL_TOOL_NAMES.filter((name) => getAgentToolDescriptor(name) === undefined);

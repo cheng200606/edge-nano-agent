@@ -245,6 +245,16 @@ export const BUILTIN_TOOL_DESCRIPTORS: AgentToolDescriptor[] = [
     "调用技能包",
     "加载 .agents/skills/<name>/SKILL.md 并把其中的指引注入当前轮次。",
   ),
+
+  // ---------------- A2A 协作组（1） ----------------
+  groupedTool(
+    "a2a",
+    "a2a_delegate",
+    "委派协作 Agent",
+    "把任务发给已登记的协作 Agent，并返回其回答；未配置协作 Agent 时不装配。",
+    "never",
+    "effect",
+  ),
 ];
 
 // 模块加载即登记内置工具，保证 /api/tool-catalog 不依赖别处初始化

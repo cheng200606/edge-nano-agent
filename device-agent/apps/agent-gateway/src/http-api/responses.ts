@@ -18,11 +18,17 @@ export interface JsonInit {
   headers?: Record<string, string>;
 }
 
-/** 成功响应。 */
+/**
+ * 成功响应。
+ *
+ * 一律带 `cache-control: no-store`：这些接口返回的是遥测、台账、任务等实时视图，
+ * 一旦被浏览器或中间代理缓存，前端轮询（遥测趋势图每 5 s 一次）拿到的还是旧快照，
+ * 表现为「图表不刷新」而数据其实一直在变。调用方显式传入的 headers 优先。
+ */
 export function jsonResponse(body: unknown, init: JsonInit = {}): Response {
   return Response.json(body, {
     status: init.status ?? 200,
-    ...(init.headers ? { headers: init.headers } : {}),
+    headers: { "cache-control": "no-store", ...(init.headers ?? {}) },
   });
 }
 

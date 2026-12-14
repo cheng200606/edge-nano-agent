@@ -4,8 +4,9 @@
  *   GET /api/logs/files      日志文件列表（文件名 / 大小 / 修改时间）
  *   GET /api/logs/tail       尾部 N 行（默认 200，上限 1000）
  *   GET /api/logs/download   下载单个日志文件
- *   GET /api/a2a/agents      A2A 未实现：返回空列表 + implemented=false，不伪造
  *   GET /api/dashboard/quick-actions  控制台快捷动作（命令 + 提示词任务）
+ *
+ * A2A 的 Agent 注册与任务路由在 `a2a-api.ts`，避免这里再放一个"未实现"占位。
  *
  * 日志接口只读 `<home>/logs/YYYY-MM-DD.log`，文件名必须匹配日期格式，
  * 不接受任意路径；尾部读取有大文件回退（只读末尾 4 MB）。
@@ -128,18 +129,6 @@ export function createPlatformRoutes(deps: ApiDeps): Route[] {
           },
         });
       }, log),
-    }),
-
-    byMethod("/a2a/agents", {
-      GET: withErrorHandling(
-        async () =>
-          jsonResponse({
-            implemented: false,
-            agents: [],
-            note: "A2A is outside the current sprint scope (LU-08 design boundary)",
-          }),
-        log,
-      ),
     }),
 
     byMethod("/dashboard/quick-actions", {

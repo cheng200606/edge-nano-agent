@@ -15,9 +15,10 @@ function run(cmd: string[], cwd: string, env: Record<string, string | undefined>
  * 不能只用 Bun.which：Windows 上 `python` 常指向 Microsoft Store 的占位桩，
  * 路径查得到但一跑就退出非零（还会弹商店）。所以必须真执行一次探针命令。
  */
-function toolchainUsable(command: string, probe: string[]): boolean {
+function toolchainUsable(command: string, probe: string[], cwd?: string): boolean {
   try {
     const child = Bun.spawnSync([command, ...probe], {
+      cwd,
       stdout: "pipe",
       stderr: "pipe",
       timeout: 5000,
@@ -26,6 +27,34 @@ function toolchainUsable(command: string, probe: string[]): boolean {
   } catch {
     return false;
   }
+}
+
+function cBuildArgs(file: string, output: string): string[] {
+  const include = process.env.DEVICE_AGENT_SDK_CURL_INCLUDE;
+  const library = process.env.DEVICE_AGENT_SDK_CURL_LIBRARY ?? "-lcurl";
+  return [
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    ...(include ? ["-I", include] : []),
+    file,
+    library,
+    "-o",
+    output,
+  ];
+}
+
+function cToolchainUsable(cc: string, root: string): boolean {
+  // A compiler version probe misses absent libcurl headers, link libraries and runtime DLLs.
+  const cwd = join(root, "sdk-c-toolchain");
+  const file = "probe.c";
+  const output = join(cwd, process.platform === "win32" ? "probe.exe" : "probe");
+  mkdirSync(cwd, { recursive: true });
+  writeFileSync(
+    join(cwd, file),
+    "#include <curl/curl.h>\nint main(void) { return curl_version() == 0; }\n",
+  );
+  return toolchainUsable(cc, cBuildArgs(file, output), cwd) && toolchainUsable(output, [], cwd);
 }
 
 export async function verifySdkAgainstPackage(base: string, token: string, root: string) {
@@ -59,9 +88,11 @@ export async function verifySdkAgainstPackage(base: string, token: string, root:
       process.stdout.write(`SKIP packaged SDK python: ${pythonBin} is not a usable interpreter\n`);
       continue;
     }
-    if (lang === "c" && !toolchainUsable(ccBin, ["--version"])) {
+    if (lang === "c" && !cToolchainUsable(ccBin, root)) {
       skipped.push("c");
-      process.stdout.write(`SKIP packaged SDK c: ${ccBin} is not available\n`);
+      process.stdout.write(
+        `SKIP packaged SDK c: ${ccBin} and libcurl could not compile, link and run a probe\n`,
+      );
       continue;
     }
     const url = new URL(`/api/sdk-bundles/toolkit?lang=${lang}`, base);
@@ -86,24 +117,7 @@ export async function verifySdkAgainstPackage(base: string, token: string, root:
     let cmd: string[] = [...command];
     if (lang === "c") {
       const out = join(cwd, process.platform === "win32" ? "toolkit.exe" : "toolkit");
-      const include = process.env.DEVICE_AGENT_SDK_CURL_INCLUDE;
-      const library = process.env.DEVICE_AGENT_SDK_CURL_LIBRARY ?? "-lcurl";
-      const cc = ccBin;
-      run(
-        [
-          cc,
-          "-Wall",
-          "-Wextra",
-          "-Werror",
-          ...(include ? ["-I", include] : []),
-          file,
-          library,
-          "-o",
-          out,
-        ],
-        cwd,
-        env,
-      );
+      run([ccBin, ...cBuildArgs(file, out)], cwd, env);
       cmd = [out];
     }
     const stdout = run(cmd, cwd, env);

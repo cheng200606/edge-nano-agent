@@ -9,6 +9,9 @@ dist/
 # 临时验证用的运行态目录（.device_agent_m9f 等），不得入库
 .device_agent*/
 workspace/
+# 本地模型 Key（Bun 自动加载，绝不入库）
+.env
+.env.*
 
 # 测试与覆盖率产物
 coverage/

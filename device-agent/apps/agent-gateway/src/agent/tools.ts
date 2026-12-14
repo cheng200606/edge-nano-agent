@@ -18,6 +18,8 @@ import type { WorkflowService } from "@device-agent/persistence/workflow-service
 import { getAgentToolDescriptor } from "@device-agent/shared/agent-tool-descriptor";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Type } from "@sinclair/typebox";
+import type { A2AToolService } from "../a2a/service";
+import { createA2ADelegateTool } from "../a2a/tools";
 import type { TimerManager } from "../automation/timers/timer-manager";
 import type { CommandDispatcher } from "../devices/command-dispatcher";
 import { scopedDeviceTools } from "../tools/device-tools";
@@ -87,6 +89,8 @@ export interface AgentToolsDeps {
   requestApproval?: ApprovalHandler;
   preauthorizedTools?: readonly string[];
   finalToolNames?: () => readonly string[];
+  /** A2A 协作：存在启用中的远端 Agent 时装配 `a2a_delegate` */
+  a2a?: A2AToolService;
   /** 运行态根目录：存在时装配 `query_service_logs`，读 `<logDir>/logs/*.log` */
   logDir?: string;
 }
@@ -244,6 +248,11 @@ function extendedTools(deps: AgentToolsDeps): AgentTool[] {
         ...(deps.allowedTools ? { allowedTools: deps.allowedTools } : {}),
       }),
     );
+  }
+
+  // A2A：只有登记并启用了协作 Agent 才装配，避免给模型一个“没有对象可委派”的空壳。
+  if (deps.a2a?.listAgents().some((agent) => agent.enabled)) {
+    tools.push(createA2ADelegateTool(deps.a2a));
   }
 
   return tools;
