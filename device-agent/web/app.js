@@ -27,8 +27,8 @@
   const CHART_LIMIT = 60;
   const PAGES = {
     "/workspace/monitoring": ["实时监控", "设备状态、遥测曲线、事件流与对话"],
-    "/workspace/devices": ["产品与设备", "产品编辑 / 发布 / 版本，设备影子与标签"],
-    "/workspace/create": ["创建产品", "从 DeviceSpec 描述新建设备模型"],
+    "/workspace/devices": ["模型与设备", "管理设备模型、版本和接入设备"],
+    "/workspace/create": ["创建设备模型", "定义设备属性、事件和可执行命令"],
     "/workspace/tools": ["工具与技能", "白名单开关与当前作用域真实装配目录"],
     "/workspace/workflows": ["工作流", "画布 / 表单 / 启停 / 运行记录"],
     "/workspace/schedules": ["定时任务", "Cron / Interval / Once、修改、暂停与实时事件"],
@@ -191,7 +191,7 @@
 
   class ApiError extends Error {
     constructor(status, code, message, details, issues) {
-      super(message || code);
+      super(code === "SIMULATION_IN_USE" ? "请先在模拟面板拔出此模型的所有实例，再重试。" : message || code);
       this.name = "ApiError";
       this.status = status;
       this.code = code;
@@ -808,9 +808,9 @@
     document.querySelector(".skip-link").hidden = true;
     document.title = "登录 · Device Agent 控制台";
     root.innerHTML = `<form class="login-card" id="login-form">
-      <span class="brand-mark" aria-hidden="true"><i></i></span>
-      <h1>登录控制台</h1>
-      <p>使用 Device Agent 账号管理边缘设备与自动化。</p>
+      <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="23" height="23" fill="currentColor"><path d="M14 1 3 14h8l-1 9 11-13h-8z"/></svg></span>
+      <h1>多场景用电安全与限电自治系统<br>控制台</h1>
+      <p>登录后访问设备模型、场景节点、工作流与对话。会话 cookie 12 小时有效。</p>
       <div class="form">
         <label class="field"><span>账号</span><input name="username" value="admin" autocomplete="username" required /></label>
         <label class="field"><span>口令</span><input name="password" type="password" autocomplete="current-password" required autofocus /></label>
@@ -874,7 +874,7 @@
     const page = Object.hasOwn(PAGES, location.pathname) ? PAGES[location.pathname] : PAGES["/workspace/monitoring"];
     document.querySelector("#page-title").textContent = page[0];
     document.querySelector("#page-sub").textContent = page[1];
-    document.title = `${page[0]} · Device Agent 控制台`;
+    document.title = `${page[0]} · 多场景用电安全与限电自治系统控制台`;
 
     bindOnce();
     renderProductSelect();
@@ -931,6 +931,7 @@
       location.replace("/login");
     });
 
+    document.querySelector("#new-scene").onclick = () => openCreation("scene");
     document.querySelector("#product-select").addEventListener("change", (event) => {
       state.productId = event.target.value || null;
       state.sessionId = null;
@@ -952,11 +953,185 @@
     window.addEventListener("popstate", renderRoute);
   }
 
+  const simulationFields = `
+    <div class="notice">
+      <label><input type="checkbox" name="simulate"> 加入模拟用电器库</label>
+      <div data-sim-fields hidden>
+        <div class="row">
+          <label class="field"><span>额定功率（W）</span><input type="number" name="rating" min="1" max="100000" step="1" placeholder="例如 1500"></label>
+          <label class="field"><span>供电优先级</span><select name="supply">
+            <option value="0">基础保障</option><option value="1">优先保障</option>
+            <option value="2" selected>可调</option><option value="3">优先切除</option>
+          </select></label>
+        </div>
+        <label data-consent><input type="checkbox" name="shed"> 允许超限时自动断开此类模拟用电器</label>
+        <div class="muted">保存后，在模拟面板选择场景并接入。模拟器支持通断电与功率调节，其他自定义命令需另行实现。</div>
+      </div>
+    </div>`;
+  function bindSimulation(form) {
+    const { simulate, rating, supply, shed } = form.elements;
+    function update() {
+      const flexible = Number(supply.value) >= 2;
+      form.querySelector("[data-sim-fields]").hidden = !simulate.checked;
+      form.querySelector("[data-consent]").hidden = !flexible;
+      rating.required = simulate.checked;
+      rating.disabled = !simulate.checked;
+      shed.checked = false;
+      shed.required = simulate.checked && flexible;
+    }
+    simulate.onchange = supply.onchange = rating.oninput = update;
+    update();
+    function values(){
+      return simulate.checked ? {rated:rating.valueAsNumber,priority:Number(supply.value)} : undefined;
+    }
+    return {
+      fill(profile) {
+        simulate.checked = !!profile;
+        rating.value = profile?.rated ?? "";
+        supply.value = String(profile?.priority ?? 2);
+        update();
+      },
+      values,
+      metadata() {
+        return simulate.checked ? {powerSimulation:{...values(),allowShedding:shed.checked}} : undefined;
+      }
+    };
+  }
+
+  function openCreation(kind, initial = "") {
+    const scene = kind === "scene";
+    const title = scene ? "场景节点" : "设备模型";
+    const sample = scene ? "创建 302 宿舍节点，编号 dorm-302" : "创建智能空调模型，额定功率 1500 W，优先级可调，编号 smart-ac";
+    const root = openModal({
+      title: "创建" + title,
+      sub: scene ? "节点使用独立的模拟设备，通过 MQTT 上报功率。" : "设备模型定义一类设备的属性与命令，创建后可用于设备接入。",
+      width: 620,
+      body: `<form class="form" id="creation-form">
+        <label class="field"><span>向 AI 描述你的需求</span><textarea name="question" maxlength="800" rows="2" autofocus placeholder="${sample}">${esc(initial)}</textarea></label>
+        <div class="row"><button type="button" class="primary" id="creation-preview">生成草稿</button>
+          <button type="button" class="ghost" id="creation-sample">使用示例</button>
+          <button type="button" class="ghost" id="creation-other">改为创建${scene ? "设备模型" : "场景节点"}</button></div>
+        <div role="status" id="creation-feedback" class="muted">也可以直接填写下方信息。</div>
+        <div class="grid-2">
+          <label class="field"><span>${title}名称</span><input name="label" maxlength="48" required placeholder="${scene ? "302 宿舍" : "温湿度传感器"}"></label>
+          <label class="field"><span>唯一编号</span><input name="identifier" maxlength="48" required pattern="[a-zA-Z0-9][a-zA-Z0-9_\\-]{0,47}" placeholder="${scene ? "dorm-302" : "room-sensor"}"></label>
+        </div>
+        ${scene ? `<label class="field"><span>初始设备模板</span><select name="template">
+          <option value="dorm-301">宿舍 · 照明、网络设备、学习桌、循环扇</option>
+          <option value="classroom-201">教室 · 照明、教学投影、教学终端、循环扇</option>
+          <option value="charging-01">充电区 · 照明、网络设备、充电终端</option>
+        </select></label><div class="muted">只复制初始设备组合，后续按实际接入设备识别场景。</div>` :
+        `${simulationFields}<label class="field"><span>模型定义（DeviceSpec）</span><textarea name="spec" rows="8" required placeholder="生成草稿后可在这里修改 JSON"></textarea></label>`}
+        <div class="form-error" role="alert" id="creation-error"></div>
+        <div class="row form-actions"><button type="submit" class="primary">确认创建${title}</button>
+          <button type="button" data-modal-close class="ghost">取消</button></div>
+      </form>`
+    });
+    const form = root.querySelector("form");
+    const simulation = scene ? null : bindSimulation(form);
+    const field = name => form.elements.namedItem(name);
+    const feedback = root.querySelector("#creation-feedback");
+    const error = root.querySelector("#creation-error");
+    const preview = root.querySelector("#creation-preview");
+    const submit = form.querySelector('[type="submit"]');
+    function busy(value) {
+      for (const el of form.elements) if (!el.hasAttribute("data-modal-close")) el.disabled = value || (el.name === "rating" && !field("simulate").checked);
+    }
+    async function generate() {
+      const question = field("question").value.trim();
+      if (!question) { field("question").focus(); return; }
+      busy(true);
+      error.textContent = "";
+      feedback.textContent = "正在整理草稿…";
+      const previous = preview.dataset.revise ? JSON.stringify(scene
+        ? { label:field("label").value,deviceId:field("identifier").value,template:field("template").value }
+        : { name:field("label").value,id:field("identifier").value,simulation:simulation.values(),deviceSpec:field("spec").value }) : undefined;
+      try {
+        const result = await api("/dorm-power/creation-preview", {method:"POST",body:{kind,question,previous}});
+        const draft = result.draft;
+        field("label").value = scene ? draft.label : draft.name;
+        field("identifier").value = scene ? draft.deviceId : draft.id;
+        if (scene) field("template").value = draft.template;
+        else { field("spec").value = JSON.stringify(draft.deviceSpec, null, 2); simulation.fill(draft.simulation); }
+        preview.dataset.revise = "1";
+        preview.textContent = "继续修改草稿";
+        field("question").value = "";
+        field("question").placeholder = scene ? "例如：改成 303 教室，使用教室模板" : "例如：再增加一个电压属性";
+        feedback.textContent = (result.source === "model" ? "AI 已生成草稿。" : "未获得可用的 AI 结果，已按本地模板填写。") + "请核对下方信息，确认后才会创建。";
+      } catch (e) {
+        feedback.textContent = "可以继续手动填写。";
+        error.textContent = e.code === "REVISION_UNAVAILABLE" ? "当前模型未能修改草稿，已保留原内容。" : e.message;
+      } finally { busy(false); }
+    }
+    preview.onclick = generate;
+    root.querySelector("#creation-other").onclick = () => openCreation(scene ? "model" : "scene");
+    root.querySelector("#creation-sample").onclick = () => { field("question").value = sample; generate(); };
+    field("question").onkeydown = e => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); generate(); }
+    };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      const name = field("label").value.trim();
+      const id = field("identifier").value.trim();
+      if (!name) { error.textContent = "请填写名称。"; return; }
+      busy(true);
+      error.textContent = "";
+      try {
+        if (scene) {
+          await api("/dorm-power/scenes", {method:"POST",body:{label:name,deviceId:id,template:field("template").value}});
+        } else {
+          const deviceSpec = JSON.parse(field("spec").value);
+          if (!deviceSpec || Array.isArray(deviceSpec) || typeof deviceSpec !== "object") throw new SyntaxError();
+          deviceSpec.name = name;
+          const validation = await api("/products/validate",{method:"POST",body:{deviceSpec}});
+          if (!validation.ok) { renderSpecIssues(error,validation.issues || []); return; }
+          await api("/products",{method:"POST",body:{id,name,deviceSpec,metadata:simulation.metadata()}});
+        }
+        toast(name + " 已创建", "success");
+        if (!root.isConnected) return;
+        closeModal();
+        state.productId = scene ? "dorm-power" : id;
+        state.deviceId = scene ? id : null;
+        state.sessionId = null;
+        localStorage.setItem(PRODUCT_KEY,state.productId);
+        if (scene) localStorage.setItem(DEVICE_KEY,id);
+        else localStorage.removeItem(DEVICE_KEY);
+        navigate(scene ? "/workspace/monitoring" : "/workspace/devices");
+      } catch (e) {
+        error.textContent = e instanceof SyntaxError ? "请检查模型 JSON 格式。" : ({
+          SCENE_EXISTS:"节点名称或编号已存在，请修改后重试。",
+          SCENE_INPUT_INVALID:"请检查名称和编号，编号只能使用字母、数字、下划线和连字符。",
+          PRODUCT_EXISTS:"模型编号已存在，请使用其他编号。",
+          SCENE_LIMIT:"本机演示最多同时运行 32 个新增节点。",
+          SCENE_SIMULATOR_UNAVAILABLE:"请用 bun run demo:power:all 启动模拟环境。"
+        }[e.code] || e.message);
+      } finally { busy(false); }
+    };
+    if (initial) generate();
+  }
+
+
+  function modelName(product) {
+    if (product.id === "dorm-power" && (!product.name || product.name === "多场景用电安全与限电自治")) {
+      return "用电监测与控制节点";
+    }
+    return product.name || product.id;
+  }
+
+  function nodeLabel(id) {
+    if (state.productId !== "dorm-power") return id;
+    const custom = state.devices.find(row => row.id === id)?.metadata?.powerScene?.label;
+    if (typeof custom === "string") return custom;
+    return new Map([["dorm-301", "301 宿舍"], ["classroom-201", "201 多媒体教室"], ["charging-01", "校园充电区"]]).get(id) || id;
+  }
+
   function renderProductSelect() {
     const select = document.querySelector("#product-select");
     if (!select) return;
+    document.querySelector("#new-scene").hidden = !state.products.some(product => product.id === "dorm-power");
     if (state.products.length === 0) {
-      select.innerHTML = '<option value="">（无产品）</option>';
+      select.innerHTML = '<option value="">（无设备模型）</option>';
       select.disabled = true;
       return;
     }
@@ -964,7 +1139,7 @@
     select.innerHTML = state.products
       .map(
         (product) =>
-          `<option value="${esc(product.id)}"${product.id === state.productId ? " selected" : ""}>${esc(product.name || product.id)}</option>`,
+          `<option value="${esc(product.id)}"${product.id === state.productId ? " selected" : ""}>${esc(modelName(product))}</option>`,
       )
       .join("");
   }
@@ -976,7 +1151,10 @@
     const devices = Array.isArray(state.devices) ? state.devices : [];
     const deviceCount = document.querySelector("#status-devices");
     if (deviceCount) deviceCount.textContent = state.productId ? `设备：${devices.length}` : "设备：—";
-    if (wrap) wrap.hidden = false;
+    if (wrap) {
+      wrap.hidden = false;
+      wrap.querySelector("span").textContent = state.productId === "dorm-power" ? "场景节点" : "设备";
+    }
     if (devices.length === 0) {
       select.innerHTML = '<option value="">（无设备）</option>';
       select.disabled = true;
@@ -987,7 +1165,7 @@
     select.innerHTML = devices
       .map(
         (device) =>
-          `<option value="${esc(device.id)}"${device.id === state.deviceId ? " selected" : ""}>${esc(device.id)}${device.status ? ` · ${esc(deviceStatusLabel(device.status))}` : ""}</option>`,
+          `<option value="${esc(device.id)}"${device.id === state.deviceId ? " selected" : ""}>${esc(nodeLabel(device.id))}${device.status ? ` · ${esc(deviceStatusLabel(device.status))}` : ""}</option>`,
       )
       .join("");
   }
@@ -1141,10 +1319,11 @@
       return;
     }
     const label = (entry) => decision.applianceLabels?.[entry.model] || entry.model;
+    const reduced = new Map((plan.downgrades || []).map(item => [item.key,item.toWatts]));
     const targets = new Set(plan.targets || []);
     const selected = (plan.candidates || []).filter((entry) => targets.has(entry.key));
     const protectedLoads = (plan.protected || []).map((entry) => `${label(entry)} #${entry.key}`);
-    const choices = (plan.candidates || []).map((entry) => `<li>${esc(label(entry))} #${esc(entry.key)} · ${esc(entry.watts)} W · ${targets.has(entry.key) ? "选中" : "未选中"}</li>`);
+    const choices = (plan.candidates || []).map((entry) => `<li>${esc(label(entry))} #${esc(entry.key)} · ${esc(entry.watts)} W · ${targets.has(entry.key) ? "停用" : reduced.has(entry.key) ? "降至 "+esc(reduced.get(entry.key))+" W" : "保持"}</li>`);
     const receipt = decision.command;
     const audit = decision.verification;
     const auditLabels = { verified: "遥测复核通过", mismatch: "遥测与预计不符", interrupted: "复核期间负载发生变化" };
@@ -1158,7 +1337,7 @@
         <dt>处置编号</dt><dd class="mono">${esc(decision.episodeId)}</dd>
         <dt>知识版本</dt><dd>${esc(plan.knowledgeVersion)}</dd>
         ${plan.strategyVersion ? `<dt>策略版本</dt><dd>${esc(plan.strategyVersion)}</dd>` : ""}
-        <dt>选中负载</dt><dd>${esc(selected.map((entry) => `${label(entry)} #${entry.key}`).join("、") || "无")}</dd>
+        <dt>停用负载</dt><dd>${esc(selected.map((entry) => `${label(entry)} #${entry.key}`).join("、") || "无")}</dd>
         <dt>保障负载</dt><dd>${esc(protectedLoads.join("、") || "无")}</dd>
         <dt>命令编号</dt><dd class="mono">${esc(receipt?.id || "—")}</dd>
         <dt>设备回执</dt><dd>${esc(receipt ? commandStatusLabels[receipt.status] || receipt.status : plan.outcome === "manual" ? "未下发" : "等待下发")}${receipt?.errorCode ? ` · ${esc(receipt.errorCode)}` : ""}</dd>
@@ -1187,6 +1366,69 @@
       const element = host.querySelector(selector);
       if (element.textContent !== text) element.textContent = text;
     };
+    let switching = false;
+    const switchStatus = text => setText("[data-switch-status]", text);
+    const findUnit = key => bank?.units.find(unit => unit.key === key);
+    async function switchUnit(unit, power, report = () => {}) {
+      if (switching) return report("正在操作设备，请稍后再试。");
+      const tell = text => { switchStatus(text); report(text); };
+      if (!unit || !unit.instanceId || stale) return tell("设备不可用，请等待新遥测或重启演示服务。");
+      const on = power === "on";
+      const verb = on ? "接电" : "断电";
+      const name = unit.label + " #" + unit.key;
+      if (unit.on === on) return tell(name + (on ? " 已接电。" : " 已断电。"));
+      if (on && unit.rated > bank.available) return tell("接电余量不足。需要 " + unit.rated + " W，当前可用 " + bank.available + " W。");
+      switching = true;
+      try {
+        if (!(await confirmAction({
+          title: "确认" + verb + " · " + name,
+          message: (profile?.label || deviceId) + " · " + name + "，确定" + verb + "吗？",
+          detail: on ? "额定功率 " + unit.rated + " W，当前余量 " + bank.available + " W。" :
+            (unit.priority < 2 ? "这是保障负载，断电将中断其服务。" : "断电后设备仍保留在列表，可在余量充足时重新接电。"),
+          confirmText: "确认" + verb, danger: !on
+        }))) return tell("已取消，未下发命令。");
+        if (!host.isConnected || stale || findUnit(unit.key)?.instanceId !== unit.instanceId)
+          return tell("设备或场景已变化，请重新选择。");
+        const path = "/products/dorm-power/devices/" + encodeURIComponent(deviceId) + "/commands";
+        tell(name + " · 正在下发" + verb + "命令…");
+        const sent = await api(path, {method:"POST",body:{ id:"set_appliance_power", input:{key:unit.key, instanceId:unit.instanceId, power}, timeoutMs:5000 }});
+        if (!sent.ok || sent.status !== "completed" || !sent.requestId) {
+          const reason = {POWER_CAPACITY_LOW:"接电余量不足",POWER_TARGET_INVALID:"设备已更换或状态已变",POWER_STATE_UNCHANGED:"设备已处于目标状态"}[sent.error];
+          return tell(name + " · " + (reason || sent.error || sent.status) + "，请核对当前状态。");
+        }
+        tell(name + " · 设备已回执，等待遥测复核…");
+        const until = Date.now() + 4500;
+        while (host.isConnected && Date.now() < until) {
+          await new Promise(resolve => setTimeout(resolve,250));
+          const current = findUnit(unit.key);
+          if (!stale && current?.lastSwitchCommandId === sent.requestId && current.on === on)
+            return tell(name + " 已" + verb + " · 遥测复核通过，当前 " + current.watts + " W。");
+        }
+        tell("设备已回执，但尚未核实最新状态，请查看遥测。");
+      } catch (error) { tell("操作未确认 · " + error.message); }
+      finally { switching = false; }
+    }
+    host.querySelector("[data-units]").addEventListener("click", event => {
+      const button = event.target.closest("[data-switch-key]");
+      if (button && !button.disabled) switchUnit(findUnit(button.dataset.switchKey), button.dataset.power);
+    });
+    async function chatSwitch(message, add) {
+      const answer = text => add("agent", text);
+      if (stale || !bank) return answer("当前节点暂无可用的设备遥测。");
+      const snapshot = bank.units;
+      try {
+        const intent = await api("/dorm-power/intelligence?deviceId=" + encodeURIComponent(deviceId), {
+          method:"POST",body:{action:"switch-preview",question:message}
+        });
+        if (!host.isConnected) return;
+        if (intent.reason === "AMBIGUOUS") return answer("有多台同名设备，请指定编号，例如“关闭 #" + intent.choices[0] + "”。候选编号：" + intent.choices.join("、"));
+        const unit = snapshot.find(u => u.key === intent.key && u.modelId === intent.modelId);
+        if (!unit || !["on","off"].includes(intent.power)) return answer("没有执行操作。请指定当前场景的一台设备，例如“关闭循环扇”或“接电 #4”。");
+        await switchUnit(unit, intent.power, answer);
+      } catch (error) {
+        answer(error.code === "POWER_TELEMETRY_STALE" ? "遥测已过期，请等待设备上报。" : "无法解析设备操作，未下发命令。请尝试“关闭 #4”这样的明确指令。");
+      }
+    }
     function capacity() {
       const watts = Number(host.querySelector("[data-rating]").value);
       if (stale || !bank) {
@@ -1228,7 +1470,7 @@
           host.querySelector("[data-presets]").innerHTML = profile.loads.map(w => `<button class="ghost" data-watts="${Number(w)}">${Number(w)} W</button>`).join(" ");
         }
         const scenes = host.querySelector(".power-scenes");
-        if (!scenes.children.length) {
+        if (scenes.children.length !== data.overview.length) {
           scenes.innerHTML = data.overview.map(item => `<button data-scene-id="${esc(item.deviceId)}" aria-pressed="${item.deviceId === deviceId}">${esc(item.label)} <b></b></button>`).join("");
         }
         Array.from(scenes.children).forEach((button,i) => {
@@ -1236,7 +1478,7 @@
           button.querySelector("b").textContent = item.status === "online" && Number.isFinite(item.watts) ? item.watts + " W" : deviceStatusLabel(item.status) || "等待遥测";
         });
         const r = data.reported || {};
-        stale = data.status !== "online";
+        stale = data.status !== "online" || !data.lastSeenAt || Date.now() - data.lastSeenAt > 5000;
         const staleLabel = data.status === "offline" ? "设备离线 · 遥测已过期" : deviceStatusLabel(data.status) || "等待新遥测";
         bank = r.inventory;
         const { totalPowerW } = bank || r;
@@ -1269,8 +1511,14 @@
           host.querySelector("[data-rating]").disabled = stale;
           capacity();
           const suggested=bank.recommendations.filter(m=>m.count>0).map(m=>m.label+" × "+m.count);
-          setText("[data-advice]",stale?"等候新遥测，接入建议待确认":bank.totalPowerW>=bank.limit?(bank.targets.length?"拟停用 "+bank.units.filter(u=>bank.targets.includes(u.key)).map(u=>u.label+" #"+u.key).join("、")+"，预计剩余 "+bank.projected+" W":"仅余保障负载，请人工调度"):suggested.length?"单选一种设备时可新增："+suggested.join(" / "):"建议暂缓新增负载");
-          const rows=bank.units.map(u=>`<tr><td>${esc(u.label)} #${esc(u.key)}</td><td>${Number(u.watts)} / ${Number(u.rated)} W</td><td>${["基础保障","优先保障","可调","优先切除"][u.priority]}</td><td>${stale?"上次：":""}${u.on?(u.watts?"使用中":"空闲"):"已断电"}</td><td>${Number.isFinite(u.usedSeconds)?[Math.floor(u.usedSeconds/3600),Math.floor(u.usedSeconds/60)%60,u.usedSeconds%60].map(n=>String(n).padStart(2,"0")).join(":"):"—"}</td><td>${stale?"待遥测":esc(u.advice||"—")}</td></tr>`).join("");
+          const actions = [
+            ...(bank.downgrades || []).map(item => "#" + item.key + " 拟降至 " + item.toWatts + " W"),
+            ...bank.units.filter(u => bank.targets.includes(u.key)).map(u => "拟停用 " + u.label + " #" + u.key),
+          ];
+          setText("[data-advice]",stale ? "等候新遥测，接入建议待确认" : bank.totalPowerW >= bank.limit
+            ? actions.length ? actions.join("、")+"，预计剩余 "+bank.projected+" W" : "可调功率不足，请人工调度"
+            : suggested.length ? "单选一种设备时可新增："+suggested.join(" / ") : "建议暂缓新增负载");
+          const rows=bank.units.map(u=>`<tr><td>${esc(u.label)} #${esc(u.key)}</td><td>${Number(u.watts)} / ${Number(u.rated)} W</td><td>${["基础保障","优先保障","可调","优先切除"][u.priority]}</td><td>${stale?"上次：":""}${u.on?(u.watts?"使用中":"空闲"):"已断电"}</td><td>${Number.isFinite(u.usedSeconds)?[Math.floor(u.usedSeconds/3600),Math.floor(u.usedSeconds/60)%60,u.usedSeconds%60].map(n=>String(n).padStart(2,"0")).join(":"):"—"}</td><td>${stale?"待遥测":esc(u.advice||"—")}</td><td><button type="button" class="power-toggle" data-switch-key="${esc(u.key)}" data-power="${u.on?"off":"on"}" aria-label="${esc(u.label)} #${esc(u.key)} ${u.on?"断电":"接电"}" ${stale||switching||!u.instanceId?"disabled":""}>${u.on?"断电":"接电"}</button></td></tr>`).join("");
           if(host.querySelector("[data-units]").innerHTML!==rows) host.querySelector("[data-units]").innerHTML=rows;
           setText("[data-admission]",bank.admission||"");
           setText("[data-capacity]", "当前余量待新遥测确认");
@@ -1281,9 +1529,10 @@
         renderPowerAudit(host.querySelector("[data-audit]"), data.decision);
         setText("[data-decision]", data.decision?.reasoning ? "" : bank?.decision || "");
         host.querySelector("[data-audit-empty]").hidden = Boolean(data.decision?.reasoning || bank?.decision);
-        host.querySelector("[data-ledger]").innerHTML = data.commands.map(c => `<div class="dorm-entry"><time>${esc(new Date(c.sentAt).toLocaleTimeString())}</time><div>${c.command === "apply_appliance_plan" ? "按方案逐台断电" : c.command === "restore_flex_load" ? "恢复附加支路" : c.command === "cap_flex_load" ? "自动降低附加功率" : esc(c.command === "shed_flex_load" ? "自动停用附加支路" : c.command)} <code>${esc(c.id || "")}</code></div><strong class="pill ${c.status === "completed" ? "ok" : "warn"}">${esc(commandStatusLabels[c.status] || c.status)}</strong></div>`).join("") || '<p class="power-empty">暂无控制记录</p>';
+        host.querySelector("[data-ledger]").innerHTML = data.commands.map(c => `<div class="dorm-entry"><time>${esc(new Date(c.sentAt).toLocaleTimeString())}</time><div>${c.command === "set_appliance_power" ? "设备供电操作" : c.command === "apply_appliance_plan" ? "按方案调节负载" : c.command === "restore_flex_load" ? "恢复附加支路" : c.command === "cap_flex_load" ? "自动降低附加功率" : esc(c.command === "shed_flex_load" ? "自动停用附加支路" : c.command)} <code>${esc(c.id || "")}</code></div><strong class="pill ${c.status === "completed" ? "ok" : "warn"}">${esc(commandStatusLabels[c.status] || c.status)}</strong></div>`).join("") || '<p class="power-empty">暂无控制记录</p>';
       } catch (error) {
         stale = true;
+        host.querySelectorAll("[data-switch-key]").forEach(button => { button.disabled = true; });
         host.querySelector("[data-rating]").disabled = true;
         capacity();
         host.querySelector("[data-capacity]").hidden = false;
@@ -1319,6 +1568,266 @@
       finally { controls.forEach(b => { b.disabled = false; }); }
     });
     refresh();
+    return chatSwitch;
+  }
+
+  function powerIntelligenceMarkup() {
+    return `<section class="power-group" id="power-intelligence" tabindex="-1" aria-labelledby="power-intelligence-title">
+      <header class="power-group-head"><h2 id="power-intelligence-title">智能分析与策略</h2></header>
+      <section class="power-card">
+        <header class="power-section-head"><h3>异常诊断与处置复盘</h3></header>
+        <div class="power-card-body">
+          <form id="power-intel-query" class="form">
+            <label class="field"><span>向 AI 提问</span><input name="question" maxlength="1200" placeholder="刚才为什么超限？同时开两台循环扇和一台加热器会怎样？"></label>
+            <div class="row">
+              <button type="submit" name="action" value="ask" class="primary">分析问题</button>
+              <label class="select-wrap">历史范围 <select name="hours"><option value="1">近 1 小时</option><option value="24" selected>近 24 小时</option><option value="168">近 7 天</option></select></label>
+              <button type="submit" name="action" value="diagnose" class="ghost">异常诊断</button>
+              <button type="submit" name="action" value="suggest" class="ghost">错峰建议</button>
+              <button type="submit" name="action" value="report" class="ghost">处置复盘</button>
+            </div>
+          </form>
+          <div class="power-intel-result" data-intel-query-result aria-live="polite"></div>
+        </div>
+      </section>
+      <section class="power-card">
+        <header class="power-section-head"><h3>接入前推演</h3></header>
+        <div class="power-card-body">
+          <form id="power-intel-sim" class="form">
+            <div data-intel-loads></div>
+            <div class="row"><button type="button" class="ghost" data-intel-add>再加一种设备</button><button type="submit" class="primary">比较同时启动与错峰</button></div>
+          </form>
+          <div class="power-intel-result" data-intel-sim-result aria-live="polite"></div>
+        </div>
+      </section>
+      <section class="power-card">
+        <header class="power-section-head"><h3>策略起草与历史回放</h3><p class="power-note" data-intel-active></p></header>
+        <div class="power-card-body">
+          <form id="power-intel-policy" class="form">
+            <label class="field"><span>策略描述</span><input name="question" maxlength="1200" placeholder="每日 08:00 到 18:00 保留教学投影，优先调整循环扇"></label>
+            <div class="row"><button type="submit" name="action" value="draft" class="ghost">用 AI 起草</button></div>
+            <label class="field"><span>策略名称</span><input name="policyName" maxlength="80"></label>
+        <label><input type="checkbox" name="allowDowngrade"> 允许可调设备降档，必要时与停用组合执行</label>
+            <div class="grid-2">
+              <label class="field"><span>生效开始（北京时间，可选）</span><input name="start" type="time"></label>
+              <label class="field"><span>生效结束（北京时间，可选）</span><input name="end" type="time"></label>
+            </div>
+            <div class="grid-2">
+              <fieldset class="onboarding-fields"><legend>额外保障设备</legend><div class="power-intel-options" data-intel-protected></div></fieldset>
+              <fieldset class="onboarding-fields"><legend>优先停用设备</legend><div class="power-intel-options" data-intel-preferred></div></fieldset>
+            </div>
+            <div class="row">
+              <button type="submit" name="action" value="replay" class="ghost">用历史超限记录回放</button>
+              <label><input type="checkbox" name="reviewed" disabled> 我已核对回放结果</label>
+              <button type="submit" name="action" value="activate" class="primary" disabled>启用已审核策略</button>
+              <button type="button" data-intel-deactivate class="ghost" hidden>停用当前策略</button>
+            </div>
+          </form>
+          <div class="power-intel-result" data-intel-policy-result aria-live="polite"></div>
+        </div>
+      </section>
+    </section>`;
+  }
+
+  function powerIntelligenceResult(action, data) {
+    const outcomes = { normal: "正常", warning: "进入预警", shed: "需限电", manual: "需人工处置" };
+    const status = { verified: "遥测复核通过", mismatch: "遥测不符", interrupted: "复核中断", completed: "已回执，待复核", pending: "等待回执", failed: "执行失败", timeout: "回执超时", protected_overload: "仅余保障负载", appliance_overload: "暂无命令", power_decision_rejected: "输入被拒绝" };
+    const label = (value) => esc(status[value] || value || "—");
+    const valueW = (value) => Number.isFinite(value) ? `${value} W` : "—";
+    const scope = data.start && data.end ? `<p class="power-note">${esc(fmtTime(data.start))} 至 ${esc(fmtTime(data.end))}${data.truncated ? " · 事件较多，仅显示查询上限内的记录" : ""}</p>` : "";
+    const incident = (row) => {
+      const summary = [row.previousWatts === null ? "" : `先前 ${valueW(row.previousWatts)}`, row.detectedWatts === null ? "" : `超限时 ${valueW(row.detectedWatts)}`, row.verification?.watts === undefined ? "" : `复核 ${valueW(row.verification.watts)}`].filter(Boolean).join(" → ");
+      const evidence = [
+        `事件 #${row.eventId}`,
+        row.priorTelemetryId ? `先前遥测 #${row.priorTelemetryId}` : "",
+        row.command?.id ? `命令 ${row.command.id}` : "",
+        row.verification?.eventId ? `复核事件 #${row.verification.eventId}` : "",
+      ].filter(Boolean).join(" · ");
+      return `<li><strong>${esc(fmtTime(row.at))} · ${label(row.verification?.status || row.command?.status || row.event)}</strong>
+        ${summary ? `<p>${esc(summary)}</p>` : ""}
+        ${row.newLoads.length ? `<p>相邻遥测观察到新增 ${esc(row.newLoads.map((load) => `${load.label} #${load.key}`).join("、"))}</p>` : ""}
+        ${row.reductions?.length ? `<p>拟降档 ${esc(row.reductions.map(item => "#" + item.key + " → " + item.toWatts + " W").join("、"))}</p>` : ""}
+        ${row.selected.length ? `<p>拟停用 ${esc(row.selected.map((load) => `${load.label} #${load.key}`).join("、"))}</p>` : ""}
+        <p class="power-note">${esc(evidence)}${row.reason && row.event === "power_decision_rejected" ? ` · ${esc(row.reason)}` : ""}${row.command?.errorCode ? ` · ${esc(row.command.errorCode)}` : ""}</p></li>`;
+    };
+    if (action === "diagnose") {
+      return `${scope}<p>节点 ${esc(deviceStatusLabel(data.nodeStatus))} · 最近上报 ${esc(fmtTime(data.lastSeenAt))} · 观测峰值 ${valueW(data.metric?.maximum)}</p>
+        ${data.downgradePreview ? `<p><strong>降档建议</strong> · 回放 ${esc(data.downgradePreview.compared)} 条已复核记录，预计可少停用 ${esc(data.downgradePreview.avoided)} 次设备。示例事件 #${esc(data.downgradePreview.examples.join("、#"))}。勾选允许降档后可回放确认，当前策略未改变。</p>` : ""}
+        ${data.incident ? `<ul class="power-intel-list">${incident(data.incident)}</ul>` : '<p class="power-empty">该范围没有对应的超限或处置记录。</p>'}`;
+    }
+    if (action === "report") {
+      const counts = Object.entries(data.counts).map(([key, count]) => `<span class="pill">${label(key)} ${esc(count)}</span>`).join("");
+      const issues = data.issues.map((issue) => `${status[issue.code] || issue.code} ${issue.count} 次，事件 ${issue.eventIds.map((id) => `#${id}`).join("、")}`);
+      return `${scope}${data.items.length ? `<div class="row">${counts}</div>${issues.length ? `<p>${esc(issues.join("；"))}</p>` : ""}<ul class="power-intel-list">${data.items.map(incident).join("")}</ul>` : '<p class="power-empty">该范围没有处置记录。</p>'}`;
+    }
+    if (action === "simulate") {
+      const minute = (value) => esc(Number(value.toFixed(1)));
+      const schedule = (name, item) => `<div><h3>${name}</h3><p class="power-intel-peak">${valueW(item.peakWatts)}</p><p>达到限额 ${minute(item.overLimitMinutes)} 分钟 · 预计 ${minute(item.durationMinutes)} 分钟完成</p><ul>${item.phases.map((phase) => `<li>第 ${minute(phase.start)}–${minute(phase.end)} 分钟 · ${valueW(phase.watts)} · ${esc(outcomes[phase.outcome])}${phase.targets.length ? ` · 拟停 ${esc(phase.targets.map((target) => target.label).join("、"))}` : ""}</li>`).join("")}</ul></div>`;
+      return `<p class="power-note">以 ${esc(fmtTime(data.snapshotAt))} 的 ${valueW(data.baselineWatts)} 为基础，新增设备按额定功率计算。${data.extraProtected.length ? `本次推演额外保障 ${esc(data.extraProtected.join("、"))}。` : ""}</p><div class="grid-2 power-intel-comparison">${schedule("同时启动", data.simultaneous)}${schedule("逐台错峰", data.staggered)}</div>`;
+    }
+    if (action === "suggest") {
+      return `${scope}${data.groups.length ? `<ul class="power-intel-list">${data.groups.map((group) => `<li><strong>${esc(group.labels.join("、"))}</strong><p>同现 ${esc(group.count)} 次 · 样本事件 #${esc(group.example)}${group.simultaneous !== null ? ` · 同时运行 ${valueW(group.simultaneous)}，逐台运行 ${valueW(group.staggered)}` : ""}</p></li>`).join("")}</ul>` : '<p class="power-empty">该范围没有两类或多台可调设备同时超限的记录。</p>'}`;
+    }
+    if (action === "replay") {
+      const outcome = (plan) => `${esc(outcomes[plan.outcome])} · 预计 ${valueW(plan.projectedWatts)}${esc((plan.downgrades || []).map(item => " · " + item.label + " #" + item.key + " 降至 " + item.toWatts + " W").join(""))}${plan.targets.length ? ` · 停 ${esc(plan.targets.map((target) => target.label).join("、"))}` : ""}`;
+      const saved = data.rows.reduce((n,row) => n + row.baseline.targets.length - row.proposed.targets.length,0);
+      const risks = data.rows.filter(row => row.proposed.outcome === "manual" && row.baseline.outcome !== "manual").length;
+      const summary = !data.rows.length ? "暂无可比较数据" : risks ? "新增 " + risks + " 次需人工处置，建议修改草稿" : "预计" + (saved >= 0 ? "减少 " : "增加 ") + Math.abs(saved) + " 次设备停用";
+      return `${scope}<p><strong>${esc(summary)}</strong></p><p class="power-note">可回放 ${esc(data.rows.length)} 条 · 缺少快照或未能还原 ${esc(data.skipped)} 条</p>
+        ${data.rows.length ? `<div class="power-table"><table><thead><tr><th>历史事件</th><th>当前策略试算</th><th>草稿策略试算</th></tr></thead><tbody>${data.rows.map((row) => `<tr><td>#${esc(row.eventId)} · ${esc(fmtTime(row.at))}</td><td>${outcome(row.baseline)}</td><td>${outcome(row.proposed)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="power-empty">没有可回放的快照。请先用本节点产生一次超限事件。</p>'}`;
+    }
+    return "";
+  }
+
+  async function mountPowerIntelligence(host, deviceId) {
+    const path = `/dorm-power/intelligence?deviceId=${encodeURIComponent(deviceId)}`;
+    const post = (body) => api(path, { method: "POST", body });
+    const query = host.querySelector("#power-intel-query");
+    const simulation = host.querySelector("#power-intel-sim");
+    const policy = host.querySelector("#power-intel-policy");
+    const rows = host.querySelector("[data-intel-loads]");
+    const protect = host.querySelector("[data-intel-protected]");
+    const prefer = host.querySelector("[data-intel-preferred]");
+    const activate = policy.querySelector('[value="activate"]');
+    const reviewed = policy.elements.namedItem("reviewed");
+    const deactivate = host.querySelector("[data-intel-deactivate]");
+    const queryResult = host.querySelector("[data-intel-query-result]");
+    const simResult = host.querySelector("[data-intel-sim-result]");
+    const policyResult = host.querySelector("[data-intel-policy-result]");
+    const hours = () => Number(query.elements.namedItem("hours").value);
+    let models = [];
+    let reviewToken = null;
+    const errorMessage = (error) => ({
+      POWER_ANALYSIS_MODEL_JSON_REQUIRED: "当前模型没有返回可用的分析指令。请配置真实模型，或使用下方的直接分析功能。",
+      POWER_ANALYSIS_MODEL_FAILED: "模型暂不可用。可以直接诊断、推演或回放。",
+      POWER_ANALYSIS_PLAN_INVALID: "无法确定分析意图。请明确设备型号、数量或要查的时段。",
+      POWER_ANALYSIS_FRESH_INVENTORY_REQUIRED: "等节点上报新的设备清单后再试算。",
+      POWER_SIMULATION_SOCKET_LIMIT: "拟接入台数超过该节点剩余接口。",
+      POWER_STRATEGY_REVIEW_REQUIRED: "策略或历史范围已变更，或回放已过期。请重新回放。",
+      POWER_STRATEGY_MODEL_INVALID: "策略引用了未知型号，或把保障设备列为优先停用。",
+      POWER_ANALYSIS_INPUT_INVALID: "请检查必填字段、数量和时间范围。",
+    })[error.code] ?? error.message;
+    const errorState = (target, error) => { target.textContent = errorMessage(error); };
+    function resetReview() {
+      reviewToken = null;
+      reviewed.checked = false;
+      reviewed.disabled = true;
+      activate.disabled = true;
+    }
+    function markActive(active) {
+      host.querySelector("[data-intel-active]").textContent = active ? `当前策略 ${active.name} · 版本 ${active.version}${active.window ? ` · ${active.window.start}–${active.window.end}` : " · 全天"}` : "当前使用默认保障规则";
+      deactivate.hidden = !active;
+    }
+    function addLoad() {
+      if (rows.children.length >= 8 || !models.length) return;
+      rows.insertAdjacentHTML("beforeend", `<div class="power-intel-load">
+        <label class="field"><span>设备型号</span><select name="model">${models.map((model) => `<option value="${esc(model.id)}">${esc(model.label)} · ${esc(model.rated)} W</option>`).join("")}</select></label>
+        <label class="field"><span>台数</span><input name="count" type="number" min="1" max="12" value="1" required></label>
+        <label class="field"><span>运行分钟</span><input name="minutes" type="number" min="1" max="120" value="15" required></label>
+        <button type="button" class="ghost" data-intel-remove>移除</button>
+      </div>`);
+    }
+    function strategyDraft() {
+      const start = policy.elements.namedItem("start").value;
+      const end = policy.elements.namedItem("end").value;
+      const checked = (group) => [...group.querySelectorAll("input:checked")].map(({ value }) => value);
+      return { allowDowngrade: policy.elements.namedItem("allowDowngrade").checked, name: policy.elements.namedItem("policyName").value, protectedModelIds: checked(protect), preferShedModelIds: checked(prefer), window: start || end ? { start, end } : null };
+    }
+    function fillStrategy(draft) {
+      policy.elements.namedItem("allowDowngrade").checked = draft.allowDowngrade === true;
+      policy.elements.namedItem("policyName").value = draft.name;
+      policy.elements.namedItem("start").value = draft.window?.start || "";
+      policy.elements.namedItem("end").value = draft.window?.end || "";
+      for (const input of protect.querySelectorAll("input")) input.checked = draft.protectedModelIds.includes(input.value);
+      for (const input of prefer.querySelectorAll("input")) input.checked = draft.preferShedModelIds.includes(input.value);
+    }
+    async function busy(button, target, work) {
+      if (button.disabled) return;
+      button.disabled = true;
+      target.textContent = "正在分析…";
+      try { await work(); }
+      catch (error) { errorState(target, error); }
+      finally { button.disabled = button === activate ? !(reviewToken && reviewed.checked) : false; }
+    }
+    query.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = event.submitter;
+      if (!button) return;
+      const action = button.value;
+      await busy(button, queryResult, async () => {
+        const body = action === "ask" ? { action, question: query.elements.namedItem("question").value } : { action, hours: hours() };
+        const result = await post(body);
+        queryResult.innerHTML = action === "ask" ? `${result.summary ? `<p class="power-intel-answer">${esc(result.summary)}</p>` : ""}${powerIntelligenceResult(result.analysis.action, result.evidence)}` : powerIntelligenceResult(action, result);
+      });
+    });
+    host.querySelector("[data-intel-add]").addEventListener("click", addLoad);
+    rows.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-intel-remove]");
+      if (button && rows.children.length > 1) button.closest(".power-intel-load").remove();
+    });
+    simulation.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!rows.children.length || !event.submitter) return;
+      await busy(event.submitter, simResult, async () => {
+        const loads = [...rows.children].map((row) => ({
+          modelId: row.querySelector("select").value, count: row.querySelector('[name="count"]').valueAsNumber,
+          durationMinutes: row.querySelector('[name="minutes"]').valueAsNumber,
+        }));
+        simResult.innerHTML = powerIntelligenceResult("simulate", await post({ action: "simulate", loads }));
+      });
+    });
+    query.elements.namedItem("hours").addEventListener("change", resetReview);
+    policy.addEventListener("input", (event) => { if (event.target !== reviewed) resetReview(); });
+    reviewed.addEventListener("change", () => { activate.disabled = !(reviewed.checked && reviewToken); });
+    policy.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = event.submitter;
+      if (!button) return;
+      const action = button.value;
+      if (action !== "activate") resetReview();
+      await busy(button, policyResult, async () => {
+        if (action === "draft") {
+          const result = await post({ action, question: policy.elements.namedItem("question").value });
+          fillStrategy(result.draft);
+        }
+        if (action === "replay" || action === "draft") {
+          const strategy = strategyDraft();
+          const period = hours();
+          const result = await post({ action: "replay", hours: period, strategy });
+          if (JSON.stringify(strategy) !== JSON.stringify(strategyDraft()) || period !== hours()) {
+            resetReview();
+            policyResult.textContent = "策略或时间范围已改变，请重新回放。";
+            return;
+          }
+          policyResult.innerHTML = powerIntelligenceResult("replay", result);
+          reviewToken = result.reviewToken;
+          reviewed.disabled = !reviewToken;
+        } else {
+          const result = await post({ action, hours: hours(), strategy: strategyDraft(), reviewToken, confirmed: reviewed.checked });
+          markActive(result.active);
+          resetReview();
+          policyResult.textContent = `已启用策略 ${result.active.name}。`;
+        }
+      });
+    });
+    deactivate.addEventListener("click", () => busy(deactivate, policyResult, async () => {
+      const result = await post({ action: "deactivate", confirmed: true });
+      markActive(result.active);
+      resetReview();
+      policyResult.textContent = "已恢复默认保障规则。";
+    }));
+    try {
+      const data = await api(path);
+      models = data.models;
+      for (const [group, entries] of [[protect, models], [prefer, models.filter((model) => model.protection === "interruptible")]]) {
+        group.innerHTML = entries.map((model) => `<label><input type="checkbox" value="${esc(model.id)}"> ${esc(model.label)}</label>`).join("");
+      }
+      addLoad();
+      markActive(data.active);
+      if (data.active) fillStrategy(data.active);
+      const initial = await post({ action: "diagnose", hours: hours() });
+      if (!queryResult.textContent && initial.incident) queryResult.innerHTML = powerIntelligenceResult("diagnose", initial);
+    } catch (error) { errorState(queryResult, error); }
   }
 
   function powerIntelligenceMarkup() {
@@ -1570,7 +2079,7 @@
     return `<div class="dorm-console" id="dorm-panel">
       <section class="power-hero" id="power-overview" tabindex="-1" aria-labelledby="power-title">
         <header class="power-hero-head">
-          <div><h2 id="power-title">多场景用电安全与限电自治</h2><p data-scene>等待监测节点</p></div>
+          <div><h2 id="power-title">实时用电概览</h2><p data-scene>等待监测节点</p></div>
           <strong class="power-health" data-health data-tone="stale" role="status">等待遥测</strong>
         </header>
         <nav class="power-scenes" aria-label="选择用电场景"></nav>
@@ -1639,8 +2148,9 @@
           <header class="power-section-head">
             <h3>已接入用电设备</h3><p class="power-note" data-admission></p>
           </header>
+          <p data-switch-status role="status" aria-live="polite"></p>
           <div class="power-table" tabindex="0" role="region" aria-label="已接入用电设备表格">
-            <table><thead><tr><th>设备</th><th>实时 / 额定</th><th>供电优先级</th><th>使用状态</th><th>累计使用时长</th><th>设备建议</th></tr></thead><tbody data-units></tbody></table>
+            <table><thead><tr><th>设备</th><th>实时 / 额定</th><th>供电优先级</th><th>使用状态</th><th>累计使用时长</th><th>设备建议</th><th>操作</th></tr></thead><tbody data-units></tbody></table>
           </div>
         </section>
         ${devicePanel}
@@ -1662,12 +2172,12 @@
     renderProductSelect();
     if (!state.productId) {
       view.innerHTML = panel(
-        "还没有产品",
-        "创建第一个产品后即可接入设备、遥测与对话",
+        "还没有设备模型",
+        "创建第一个设备模型后即可接入设备、遥测与对话",
         richEmpty(
-          "当前没有任何产品",
-          "产品是设备、工作流与定时任务的根作用域。先创建产品，再通过 MQTT 遥测自动注册设备。",
-          '<a class="primary btn" href="/workspace/create">去创建产品</a>',
+          "当前没有任何设备模型",
+          "设备模型定义同类设备的属性、事件和命令。先创建设备模型，再通过 MQTT 遥测自动注册设备。",
+          '<a class="primary btn" href="/workspace/create">创建设备模型</a>',
         ),
       );
       return;
@@ -1716,8 +2226,8 @@
       isPower ? "查看节点状态、详情和历史曲线" : `${state.productId} · 点击「曲线」切换图表设备，点击「查看」读取设备详情`,
       devices.length === 0
         ? richEmpty(
-            "该产品下还没有注册设备",
-            "设备可被 MQTT 遥测自动注册，也可以在创建产品后用 REST / 控制台命令接入。",
+            "该模型下还没有注册设备",
+            "设备上报 MQTT 遥测后会自动注册，也可以通过控制台接入。",
           )
         : `<div class="table-scroll" tabindex="0" role="region" aria-label="监控设备"><table><thead><tr><th>设备</th><th>状态</th><th>最近上报</th><th>遥测</th><th>操作</th></tr></thead><tbody>
                   ${devices
@@ -1736,7 +2246,7 @@
     );
     const chartPanel = panel(
       "遥测趋势",
-      currentDevice ? `${currentDevice.id} · 最近 ${CHART_LIMIT} 条遥测` : "当前产品还没有设备",
+      currentDevice ? `${currentDevice.id} · 最近 ${CHART_LIMIT} 条遥测` : "当前模型还没有设备",
       `<div class="chart-host" id="telemetry-chart">${currentDevice ? '<div class="empty">加载中…</div>' : empty("没有设备可绘制")}</div>`,
       {
         heading,
@@ -1746,20 +2256,21 @@
     );
     const eventPanel = panel("事件流", isPower ? "所选节点的实时事件" : "SSE 实时（断线自动重连；不可用时降级 3 秒轮询）", '<div class="event-list" id="event-list">' + empty("加载中…") + "</div>", { flush: true, heading });
     const chatPanel = panel(
-      isPower ? "AI 问答" : "对话",
-      "查询当前产品的设备与运行信息",
+      isPower ? "AI 问答与设备控制" : "对话",
+      isPower ? "可输入“关闭循环扇”“创建302宿舍节点”或“创建温湿度传感器模型”" : "SSE：tool_start → tool_result → delta → done",
       `<div class="chat">
             <div class="chat-log" id="chat-log" role="log" aria-label="对话消息"><div class="empty chat-placeholder">输入问题，开始设备问答。</div></div>
             <div class="chat-input">
               <select id="prompt-kind" aria-label="对话模式" title="提示词任务（FR-27，tools=none）">
                 <option value="none">普通对话</option>
+                ${isPower ? '<option value="power-switch">设备控制</option>' : ""}
                 <option value="device.modeling">device.modeling</option>
                 <option value="device.simulator.behavior">device.simulator.behavior</option>
                 <option value="device.icon.select">device.icon.select</option>
                 <option value="device.event.payload.generate">device.event.payload.generate</option>
                 <option value="sdk.bundle.enhance">sdk.bundle.enhance</option>
               </select>
-              <input id="chat-input" aria-label="对话消息" placeholder="问：当前设备在线情况？" />
+              <input id="chat-input" aria-label="对话消息" placeholder="${isPower ? "例如：关闭循环扇" : "问：当前设备在线情况？"}" />
               <button class="primary" id="chat-send">发送</button>
             </div>
           </div>`,
@@ -1768,7 +2279,7 @@
     view.innerHTML = isPower
       ? powerMonitoringMarkup({ online, offline, devicePanel, chartPanel, eventPanel, chatPanel, actionsHtml })
       : `<div class="cards">
-          ${card(products.length, "产品")}
+          ${card(products.length, "设备模型")}
           ${card(devices.length, "设备")}
           ${card(online, "在线", "ok")}
           ${card(offline, "离线", offline > 0 ? "warn" : "")}
@@ -1776,10 +2287,13 @@
         ${actionsHtml}
         <div class="split"><div class="stack">${chartPanel}${devicePanel}${eventPanel}</div>${chatPanel}</div>`;
 
+    let switchInChat;
     const dorm = view.querySelector("#dorm-panel");
     if (dorm) {
-      mountDormPanel(dorm);
+      switchInChat = mountDormPanel(dorm);
       mountPowerIntelligence(dorm.querySelector("#power-intelligence"), state.deviceId || "dorm-301");
+      document.querySelector("#page-title").textContent = "多场景用电安全与限电自治系统 · 实时监控";
+      document.querySelector("#page-sub").textContent = "查看各场景的实时功率、接入余量与限电记录";
     }
     const refresh = () => renderRoute();
     view.querySelector("#refresh-monitor").addEventListener("click", refresh);
@@ -1820,7 +2334,7 @@
     view.querySelector("#chart-field")?.addEventListener("change", () => loadTelemetry(view, { silent: false }));
     view.querySelector("#chart-window")?.addEventListener("change", () => loadTelemetry(view, { silent: false }));
 
-    bindChat(view);
+    bindChat(view, switchInChat);
     startEventStream(view);
     if (currentDevice) {
       loadTelemetry(view, { silent: false });
@@ -1870,7 +2384,22 @@
     toast("该快捷动作暂不支持", "warn");
   }
 
-  function bindChat(view) {
+  function localPowerSummary(data) {
+    const bank = data.reported?.inventory;
+    const label = data.scene.label;
+    if (!bank || data.status !== "online" || !data.lastSeenAt || Date.now() - data.lastSeenAt > 5000) {
+      return label + " 暂无有效的实时遥测，请检查节点连接。";
+    }
+    const units = bank.units.map(u => u.label + " #" + u.key + (u.on ? " " + u.watts + " W" : " 已断电（0 W）"));
+    return [
+      "本地遥测 · " + label,
+      "总功率 " + bank.totalPowerW + " W，限额 " + bank.limit + " W，建议新增负载不超过 " + bank.available + " W。",
+      units.join("、"),
+      bank.decision ? "最近处置：" + bank.decision : ""
+    ].filter(Boolean).join("\n");
+  }
+
+  function bindChat(view, switchInChat) {
     const log = view.querySelector("#chat-log");
     const input = view.querySelector("#chat-input");
     const send = view.querySelector("#chat-send");
@@ -1893,10 +2422,21 @@
       return node;
     };
 
+    const modelState = api("/config").then(data => {
+      const agent = data.config?.models?.agent;
+      if (!agent || !["deepseek","zhipu","custom-cloud"].includes(agent.provider) || data.modelCredentialReady) return false;
+      const notice = add("tool", (agent.model || agent.provider) + " 尚未配置密钥。" + (switchInChat ? "可先问“当前功率是多少”或使用本地控制。" : ""));
+      const link = document.createElement("a");
+      link.href = "/workspace/settings";
+      link.textContent = " 配置模型";
+      notice.append(link);
+      return true;
+    }).catch(() => false);
+
     const run = async () => {
       if (send.disabled) return;
       const message = input.value.trim();
-      if (!message && state.promptKind === "none") return;
+      if (!message && ["none","power-switch"].includes(state.promptKind)) return;
       input.value = "";
       send.disabled = true;
       send.textContent = "回复中…";
@@ -1913,6 +2453,24 @@
         return assistant;
       };
       try {
+        if (state.promptKind === "none" && /创建|新建|新增|添加|增加/.test(message) && /模型|节点|场景|宿舍|教室|充电区|额定功率|\d\s*(?:k?w|千瓦|瓦)/i.test(message) && !/不要|取消|如何|怎么|[?？]/.test(message)) {
+          const kind = /模型|额定功率|\d\s*(?:k?w|千瓦|瓦)/i.test(message) ? "model" : "scene";
+          add("agent", "请在弹窗中核对草稿，确认后才会创建。");
+          openCreation(kind,message);
+          return;
+        }
+        if (switchInChat && (state.promptKind === "power-switch" ||
+          (state.promptKind === "none" && /断电|断开|接电|通电|打开|关闭|关掉|开启|上电|停用|恢复供电|切断|停掉|关灯|开灯|(?:^|帮我|请|把)(?:开|关)/.test(message) && !/[？?]|为什么|如何|怎么|能否|是否|吗/.test(message)))) {
+          await switchInChat(message, add);
+          return;
+        }
+        if (await modelState) {
+          if (switchInChat && state.promptKind === "none" && /功率|用电|负载|设备|状态|余量|超限|限电/.test(message)) {
+            const current = await api("/dorm-power?deviceId=" + encodeURIComponent(state.deviceId || "dorm-301"));
+            add("agent", localPowerSummary(current));
+          } else add("tool","请先在设置中配置模型密钥，保存并重启后即可使用云端问答。");
+          return;
+        }
         const payload =
           state.promptKind === "none"
             ? {
@@ -2472,7 +3030,49 @@
     }
   }
 
-  // ------------------------------------------------------------------ 产品与设备
+  // ------------------------------------------------------------------ 模型与设备
+
+  function watchSimulatedUnits(container, modelId) {
+    container.onclick = event => {
+      const button = event.target.closest("[data-monitor-node]");
+      if (!button) return;
+      state.productId = "dorm-power";
+      state.deviceId = button.dataset.monitorNode;
+      state.sessionId = null;
+      localStorage.setItem(PRODUCT_KEY,state.productId);
+      localStorage.setItem(DEVICE_KEY,state.deviceId);
+      navigate("/workspace/monitoring");
+    };
+    async function refresh() {
+      if (!container.isConnected) return;
+      try {
+        const {devices} = await api("/products/dorm-power/devices");
+        const rows = [];
+        for (const node of devices) {
+          const inventory = node.reportedState?.inventory;
+          if (!Array.isArray(inventory?.units)) continue;
+          for (const unit of inventory.units) {
+            if (unit.modelId !== modelId) continue;
+            const online = node.status === "online";
+            rows.push(`<tr><td>${esc(inventory.sceneLabel || inventory.scene || node.id)} · #${esc(unit.key)}</td>
+              <td>${online ? unit.on ? "已接电" : "已断电" : "节点离线"}</td>
+              <td>${online ? esc(unit.watts) : "—"} / ${esc(unit.rated)} W</td>
+              <td><button class="ghost" data-monitor-node="${esc(node.id)}">查看监控</button></td></tr>`);
+          }
+        }
+        const html = rows.length ? `<table><thead><tr><th>场景与编号</th><th>供电状态</th><th>实时 / 额定功率</th><th>操作</th></tr></thead><tbody>${rows.join("")}</tbody></table>` : empty("等待从模拟面板接入设备");
+        if (container.dataset.last !== html) {
+          container.innerHTML = html;
+          container.dataset.last = html;
+        }
+      } catch {
+        container.textContent = "暂时无法读取场景，请检查用电模拟服务。";
+        delete container.dataset.last;
+      }
+      if (container.isConnected) setTimeout(refresh, 2000);
+    }
+    refresh();
+  }
 
   async function renderDevices(view) {
     const products = await loadProducts(view);
@@ -2482,48 +3082,57 @@
     renderProductSelect();
     if (!state.productId) {
       view.innerHTML = panel(
-        "产品与设备",
+        "模型与设备",
         "",
         richEmpty(
-          "还没有产品",
-          "先创建产品，再注册设备或通过 MQTT 遥测自动接入。",
-          '<a class="primary btn" href="/workspace/create">去创建产品</a>',
+          "还没有设备模型",
+          "先创建设备模型，再注册设备或通过 MQTT 遥测自动接入。",
+          '<a class="primary btn" href="/workspace/create">创建设备模型</a>',
         ),
       );
       return;
     }
     const product = products.find((item) => item.id === state.productId) || {};
+    const isPower = product.id === "dorm-power";
+    if (isPower) {
+      document.querySelector("#page-title").textContent = "设备模型与场景节点";
+      document.querySelector("#page-sub").textContent = "多场景用电安全与限电自治系统";
+    }
+    const lifecycle = { developing: "开发中", published: "已发布", archived: "已归档" };
+    const description = product.description || (isPower ? "定义各场景节点上报的功率、超限事件和供电控制命令" : "");
     const commands = Object.keys(objectValue(product.deviceSpec).commands || {});
     view.innerHTML = `
       ${panel(
-        "产品",
-        `当前版本 v${product.version ?? "—"} · ${product.lifecycleStatus ?? "developing"} · ${esc(product.description || "无描述")}`,
+        "设备模型",
+        `当前版本 v${product.version ?? "—"} · ${esc(lifecycle[product.lifecycleStatus] || product.lifecycleStatus || "开发中")}${description ? " · " + esc(description) : ""}`,
         `<div class="row product-pills">${products
           .map(
             (item) =>
-              `<a href="/workspace/devices" data-product="${esc(item.id)}" class="pill${item.id === state.productId ? " ok" : ""}" style="cursor:pointer">${esc(item.name || item.id)}</a>`,
+              `<a href="/workspace/devices" data-product="${esc(item.id)}" class="pill${item.id === state.productId ? " ok" : ""}" style="cursor:pointer">${esc(modelName(item))}</a>`,
           )
           .join("")}</div>
+        ${product.metadata?.powerSimulation ? `<div class="notice">已加入模拟用电器库 · ${esc(product.metadata.powerSimulation.rated)} W · ${product.metadata.powerSimulation.allowShedding ? "允许超限自动断电" : "保障供电"}。在模拟面板选择场景和该用电器，点击“接入设备”。在“用电监测与控制节点”下查看实时功率及处置记录。</div>` : ""}
         <div class="toolbar">
-          <button class="primary" id="product-edit">编辑产品</button>
+          <button class="primary" id="create-model-chat">AI 创建设备模型</button>
+          <button class="ghost" id="product-edit">编辑模型</button>
           <button class="ghost" id="product-publish">发布版本</button>
           <button class="ghost" id="product-versions">版本历史</button>
-          <button class="ghost danger" id="product-delete">删除产品</button>
-          <span class="muted">PATCH / publish / DELETE / versions 均已接线</span>
+          <button class="ghost danger" id="product-delete">删除模型</button>
         </div>`,
       )}
-      ${panel(
-        "设备",
-        `${products.length} 个产品 / 本产品 ${devices.length} 台设备`,
+      ${product.metadata?.powerSimulation ? panel("场景中的模拟用电器","选择“查看监控”可操作设备并查看限电记录。",'<div id="simulated-units">正在读取场景…</div>') : ""}
+      ${product.metadata?.powerSimulation && !devices.length ? "" : panel(
+        isPower ? "场景节点" : "接入设备",
+        isPower ? `已接入 ${devices.length} 个监测节点。各节点下的用电器可在“实时监控”中查看和控制。` : `当前模型已接入 ${devices.length} 台设备`,
         devices.length === 0
           ? richEmpty(
-              "该产品下还没有设备",
+              "该模型下还没有设备",
               "设备可通过 MQTT 遥测自动注册；注册后可改期望状态、打标签、下发命令。",
             )
-          : `<div class="table-scroll" tabindex="0" role="region" aria-label="产品设备"><table><thead><tr><th>设备</th><th>状态</th><th>最近上报</th><th>期望状态</th><th>操作</th></tr></thead><tbody>${devices
+          : `<div class="table-scroll" tabindex="0" role="region" aria-label="模型与设备"><table><thead><tr><th>${isPower ? "场景 / 节点编号" : "设备"}</th><th>状态</th><th>最近上报</th><th>期望状态</th><th>操作</th></tr></thead><tbody>${devices
               .map(
                 (device) => `<tr>
-                  <td class="mono">${esc(device.id)}</td>
+                  <td>${isPower && nodeLabel(device.id) !== device.id ? `<strong>${esc(nodeLabel(device.id))}</strong><br>` : ""}<span class="mono">${esc(device.id)}</span></td>
                   <td><span data-power-device-status="${esc(device.id)}" class="pill ${device.status === "online" ? "ok" : "warn"}">${esc(deviceStatusLabel(device.status))}</span></td>
                   <td class="muted" data-power-last-seen="absolute">${esc(fmtTime(device.lastSeenAt))}</td>
                   <td class="mono muted">${esc(short(JSON.stringify(device.desiredState || {}), 40))}</td>
@@ -2531,21 +3140,23 @@
                 </tr>`,
               )
               .join("")}</tbody></table></div>`,
-        { flush: true, actions: '<button class="ghost" id="batch-tags">批量打标</button>' },
+        { flush: true, actions: (isPower ? '<button class="primary" id="create-scene-chat">＋ 创建场景节点</button>' : '') + '<button class="ghost" id="batch-tags">批量打标</button>' },
       )}
-      ${panel(
-        "下发命令",
-        commands.length > 0 ? "走真实 MQTT 并等待台账回执" : "该产品 DeviceSpec 没有定义命令",
+      ${product.metadata?.powerSimulation && !devices.length ? "" : panel(
+        isPower ? "节点命令" : "下发命令",
+        commands.length > 0 ? "通过 MQTT 发送命令并等待设备回执" : "该模型未定义命令",
         commands.length === 0
           ? empty("DeviceSpec.commands 为空。")
           : `<div class="form">
-              <label class="field"><span>设备</span><select id="cmd-device">${devices.map((device) => `<option value="${esc(device.id)}"${device.id === state.deviceId ? " selected" : ""}>${esc(device.id)}</option>`).join("") || '<option value="">暂无设备</option>'}</select></label>
+              <label class="field"><span>${isPower ? "场景节点" : "设备"}</span><select id="cmd-device">${devices.map((device) => `<option value="${esc(device.id)}"${device.id === state.deviceId ? " selected" : ""}>${esc(nodeLabel(device.id))}</option>`).join("") || '<option value="">暂无设备</option>'}</select></label>
               <label class="field"><span>命令</span><select id="cmd-name">${commands.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join("")}</select></label>
               <label class="field"><span>参数（JSON）</span><textarea id="cmd-input">{}</textarea></label>
               <div class="row"><button class="primary" id="cmd-send"${devices.length ? "" : " disabled"}>下发并等待回执</button><span class="muted" id="cmd-result" role="status"></span></div>
             </div>`,
       )}`;
 
+    const simulated = view.querySelector("#simulated-units");
+    if (simulated) watchSimulatedUnits(simulated, product.id);
     view.querySelectorAll("[data-product]").forEach((node) => {
       node.addEventListener("click", (event) => {
         event.preventDefault();
@@ -2584,6 +3195,8 @@
         setTimeout(refreshStatus, 1000);
       }
     }
+    view.querySelector("#create-model-chat").onclick = () => openCreation("model");
+    view.querySelector("#create-scene-chat")?.addEventListener("click", () => openCreation("scene"));
     view.querySelector("#product-edit").addEventListener("click", () => editProduct(product));
     view.querySelector("#product-publish").addEventListener("click", () => publishProduct(product));
     view.querySelector("#product-versions").addEventListener("click", () => showProductVersions(product));
@@ -2632,12 +3245,12 @@
 
   async function editProduct(product) {
     const root = openModal({
-      title: `编辑产品 · ${product.id}`,
-      sub: "PATCH /api/products/:id · 只提交 name / description",
+      title: `编辑模型 · ${product.id}`,
+      sub: "修改模型名称和描述，不改变节点编号",
       width: 640,
       body: `<form class="form" id="product-edit-form">
-        <label class="field"><span>产品 ID（不可修改）</span><input value="${esc(product.id)}" disabled /></label>
-        <label class="field"><span>名称</span><input id="pe-name" value="${esc(product.name || "")}" maxlength="200" autofocus /></label>
+        <label class="field"><span>模型 ID（不可修改）</span><input value="${esc(product.id)}" disabled /></label>
+        <label class="field"><span>名称</span><input id="pe-name" value="${esc(modelName(product))}" maxlength="200" autofocus /></label>
         <label class="field"><span>描述</span><textarea id="pe-description" rows="3">${esc(product.description || "")}</textarea></label>
         <div id="pe-error"></div>
         <div class="row form-actions"><button class="primary" type="submit">保存</button><button class="ghost" type="button" data-modal-close>取消</button></div>
@@ -2663,7 +3276,7 @@
           method: "PATCH",
           body: { name, description },
         });
-        toast(`产品已更新：${name}`, "success");
+        toast(`模型已更新：${name}`, "success");
         closeModal();
         await loadProducts();
         renderRoute();
@@ -2763,17 +3376,17 @@
 
   async function deleteProduct(product) {
     const ok = await confirmAction({
-      title: "删除产品",
-      message: `将删除产品「${product.name || product.id}」及其设备、事件、命令、标签（事务级联），不可恢复。`,
+      title: "删除模型",
+      message: `将删除模型「${modelName(product)}」及其设备、事件、命令、标签（事务级联），不可恢复。`,
       detail: `DELETE /api/products/${product.id}`,
-      confirmText: "删除产品",
+      confirmText: "删除模型",
       requireText: product.id,
       danger: true,
     });
     if (!ok) return;
     try {
       await api(`/products/${encodeURIComponent(product.id)}`, { method: "DELETE" });
-      toast(`产品已删除：${product.id}`, "success");
+      toast(`模型已删除：${product.id}`, "success");
       if (state.productId === product.id) {
         state.productId = null;
         state.deviceId = null;
@@ -2949,7 +3562,7 @@
 
   async function batchTagDevices(devices) {
     if (!devices.length) {
-      toast("该产品下没有设备", "warn");
+      toast("该模型下没有设备", "warn");
       return;
     }
     const root = openModal({
@@ -3012,7 +3625,7 @@
     });
   }
 
-  // ------------------------------------------------------------------ 创建产品
+  // ------------------------------------------------------------------ 创建设备模型
 
   async function streamPromptTask(kind, message, onEvent) {
     const res = await fetch(`${API}/chat`, {
@@ -3200,7 +3813,7 @@
           feedback.textContent = action === "generate" ? "草稿已生成，请逐项核对后保存或批准。" : "草稿已保存，等待审核。";
         } else {
           await refresh(item.id);
-          feedback.textContent = action === "reject" ? "已驳回。" : item.modelId ? `已发布用电知识 ${result.knowledgeVersion}。` : "已创建产品并登记设备。";
+          feedback.textContent = action === "reject" ? "已驳回。" : item.modelId ? `已发布用电知识 ${result.knowledgeVersion}。` : "已创建设备模型并登记设备。";
         }
       } catch (error) {
         showError(error);
@@ -3234,7 +3847,7 @@
           <button class="ghost" type="submit" name="generate" value="generate">用 AI 生成接入草稿</button>
           <fieldset name="draftFields" class="onboarding-fields form">
             <legend>接入规格与证据</legend>
-            <label class="field"><span>设备或产品名称</span><input name="name" maxlength="120"></label>
+            <label class="field"><span>设备或模型名称</span><input name="name" maxlength="120"></label>
             <label class="field"><span>DeviceSpec（JSON）</span><textarea name="spec" rows="7" spellcheck="false"></textarea></label>
             <div class="grid-2">
               <label class="field"><span>型号来源</span><input name="identity" maxlength="1500"></label>
@@ -3263,17 +3876,18 @@
       </div>`,
       { actions: '<button class="ghost" type="button" id="onboarding-refresh">刷新发现记录</button>' },
     ) + panel(
-      "创建产品",
+      "创建设备模型",
       "id 会进入 MQTT 主题，只允许字母、数字、下划线与连字符",
       `<form class="form" id="create-form">
         <div class="ai-box">
-          <label class="field"><span>用一句话描述设备（可选：AI 生成 DeviceSpec）</span><textarea id="create-ai-prompt" rows="3" placeholder="例如：一个带温度传感器和制冷/制热模式的空调"></textarea></label>
-          <div class="row"><button type="button" class="ghost" id="create-ai">AI 生成 DeviceSpec</button><span class="muted" id="create-ai-status">提示词任务 device.modeling（tools=none）</span></div>
+          <label class="field"><span>用一句话描述设备（可选：AI 生成 DeviceSpec）</span><textarea id="create-ai-prompt" rows="3" placeholder="例如：创建智能空调，额定功率 1500 W，供电优先级可调"></textarea></label>
+          <div class="row"><button type="button" class="ghost" id="create-ai">AI 生成 DeviceSpec</button><span class="muted" id="create-ai-status">写明额定功率可生成模拟用电器草稿</span></div>
           <pre class="json" id="create-ai-output" hidden></pre>
         </div>
-        <label class="field"><span>产品 ID</span><input name="id" placeholder="demo-sensor" required /></label>
+        <label class="field"><span>模型 ID</span><input name="id" placeholder="demo-sensor" required /></label>
         <label class="field"><span>名称</span><input name="name" placeholder="演示传感器" /></label>
         <label class="field"><span>描述</span><input name="description" placeholder="可选" /></label>
+        ${simulationFields}
         <label class="field"><span>DeviceSpec（JSON）</span><textarea name="deviceSpec" id="create-spec" spellcheck="false" rows="14">${esc(JSON.stringify(sample, null, 2))}</textarea></label>
         <div id="create-issues"></div>
         <div id="create-error"></div>
@@ -3282,6 +3896,7 @@
     );
     mountDeviceOnboarding(view);
     const form = view.querySelector("#create-form");
+    const simulation = bindSimulation(form);
     const specInput = view.querySelector("#create-spec");
     const issuesNode = view.querySelector("#create-issues");
     const aiButton = view.querySelector("#create-ai");
@@ -3337,6 +3952,18 @@
       aiOutput.textContent = "";
       let text = "";
       try {
+        if (/额定功率|\d\s*(?:k?w|千瓦|瓦)/i.test(prompt)) {
+          const {draft,source} = await api("/dorm-power/creation-preview",{method:"POST",body:{kind:"model",question:prompt}});
+          form.elements.namedItem("id").value = draft.id;
+          form.elements.namedItem("name").value = draft.name;
+          simulation.fill(draft.simulation);
+          specInput.value = JSON.stringify(draft.deviceSpec,null,2);
+          aiOutput.hidden = true;
+          aiStatus.textContent = (source==="model"?"AI 草稿":"本地模板草稿") + "已生成，请核对功率、优先级和断电权限。";
+          await validateSpec(true);
+          return;
+        }
+        simulation.fill(null);
         await streamPromptTask("device.modeling", prompt, (event) => {
           if (event.kind === "delta" && typeof event.text === "string") {
             text += event.text;
@@ -3413,9 +4040,10 @@
             name: data.get("name") || data.get("id"),
             description: data.get("description") || "",
             deviceSpec: parsed.spec,
+            metadata: simulation.metadata(),
           },
         });
-        toast("产品已创建", "success");
+        toast("模型已创建", "success");
         await loadProducts();
         state.productId = String(data.get("id"));
         state.deviceId = null;
@@ -3437,7 +4065,7 @@
   }
 
   function restartRequiredNotice(result) {
-    return `<div class="notice"><strong>已写入 config.json。</strong> ${result?.restartRequired ? "重启网关后生效；当前运行期仍使用旧配置。" : ""} 密钥字段只在提交新值时覆盖，留空表示保持。</div>`;
+    return `<div class="notice"><strong>已写入 config.json。</strong> ${result?.restartRequired ? "重启网关后生效；当前运行期仍使用旧配置。" : ""} 切换模型平台时请重新配置密钥。</div>`;
   }
 
   function bindToolWhitelist(all, toggles, configured) {
@@ -3979,8 +4607,8 @@
       <div class="grid-2">
         <label class="field"><span>状态</span><select id="wf-enabled" data-path="enabled"><option value="1"${draft.enabled ? " selected" : ""}>启用</option><option value="0"${draft.enabled ? "" : " selected"}>停用</option></select></label>
         <label class="field"><span>触发类型</span><select id="wf-trigger-kind" data-path="trigger.kind">${WORKFLOW_TRIGGER_KINDS.map((kind) => `<option value="${esc(kind)}"${kind === draft.triggerKind ? " selected" : ""}>${esc(kind)}</option>`).join("")}</select></label>
-        <label class="field"><span>产品作用域（可空 = 所有产品）</span><input id="wf-product" data-path="productId" value="${esc(draft.productId)}" placeholder="demo-sensor" autocomplete="off" /></label>
-        <label class="field"><span>设备作用域（可空 = 产品下全部设备）</span><input id="wf-device" data-path="deviceId" value="${esc(draft.deviceId)}" placeholder="dev-1" autocomplete="off" /></label>
+        <label class="field"><span>设备模型（留空表示所有模型）</span><input id="wf-product" data-path="productId" value="${esc(draft.productId)}" placeholder="demo-sensor" autocomplete="off" /></label>
+        <label class="field"><span>设备作用域（可空 = 模型下全部设备）</span><input id="wf-device" data-path="deviceId" value="${esc(draft.deviceId)}" placeholder="dev-1" autocomplete="off" /></label>
       </div>
       <div id="wf-event-fields" class="grid-2"${draft.triggerKind === "device_event" ? "" : " hidden"}>
         <label class="field"><span>事件名（仅 device_event）</span><input id="wf-event-name" data-path="trigger.eventName" value="${esc(draft.eventName)}" placeholder="overheat" autocomplete="off" /></label>
@@ -5147,7 +5775,7 @@
     const tools = catalog?.tools || [];
     const configuredTools = Array.isArray(permissions.tools) ? permissions.tools : [];
     const allTools = configuredTools.length === 0;
-    const hasAgentKey = redacted.includes("models.agent.apiKey");
+    const hasAgentKey = data.modelCredentialReady || redacted.includes("models.agent.apiKey");
     const hasMqttPassword = redacted.includes("mqtt.password");
     const options = (values, current) =>
       values
@@ -5161,19 +5789,37 @@
       ${panel(
         "Agent 模型",
         `运行角色 ${esc(config.cloud?.worker || "standalone")} · 密钥只显示是否已配置，不回显明文`,
-        `<div class="grid-2">
-          <label class="field"><span>provider</span><select id="set-agent-provider">${options(["mock", "openai", "volcengine"], agent.provider || "mock")}</select></label>
-          <label class="field"><span>model</span><input id="set-agent-model" value="${esc(agent.model || "")}" placeholder="gpt-4o-mini / doubao-..." autocomplete="off" /></label>
+        `<div class="row"><button type="button" class="primary" id="use-glm">使用智谱 GLM-4.7-Flash</button><button type="button" class="ghost" id="use-other-ai">使用其他模型</button><button type="button" class="ghost" id="use-deepseek">使用 DeepSeek</button>
+          <span class="muted">当前运行模型 · ${esc(agent.provider)} / ${esc(agent.model || "默认")}</span></div>
+          <div id="other-ai" class="notice" hidden>
+            <div class="row" role="group" aria-label="模型部署方式">
+              <button class="ghost" type="button" id="other-cloud">云端模型</button>
+              <button class="ghost" type="button" id="other-local">本地模型</button>
+            </div>
+            <p id="other-help"></p>
+          </div>
+          <div id="local-ai-info" class="notice" hidden>本地推理无需 API Key。安装 Ollama 后运行 <code>ollama pull qwen3:4b-instruct</code>。若本地服务离线，仍可使用场景监控和自动限电。</div>
+          <div id="cloud-ai-info" class="notice" hidden>
+            <div id="cloud-info"></div>
+            <div id="cloud-privacy">对话及相关设备信息会发送至所选平台。密钥仅在本机保存，换电脑请单独配置。自动限电在本地执行。</div>
+            <div class="row"><button type="button" class="ghost" id="test-model">测试模型连接</button>
+              <span role="status" id="model-result"></span></div>
+          </div>
+          <div class="grid-2">
+          <label class="field"><span>provider</span><select id="set-agent-provider">${options(["zhipu","custom-cloud","custom-local","ollama","mock", "deepseek", "openai", "volcengine"], agent.provider || "mock")}</select></label>
+          <label class="field"><span>model</span><input id="set-agent-model" list="deepseek-models" value="${esc(agent.model || "")}" placeholder="gpt-4o-mini / doubao-..." autocomplete="off" /></label>
           <label class="field"><span>baseUrl（OpenAI 兼容端点）</span><input id="set-agent-base" value="${esc(agent.baseUrl || "")}" placeholder="https://api.openai.com/v1" autocomplete="off" /></label>
           <label class="field"><span>temperature（0–2）</span><input id="set-agent-temp" type="number" min="0" max="2" step="0.1" value="${esc(String(agent.temperature ?? 0.2))}" /></label>
           <label class="field"><span>maxTokens</span><input id="set-agent-max" type="number" min="1" max="200000" step="1" value="${esc(String(agent.maxTokens ?? 2048))}" /></label>
           <label class="field"><span>apiKey（留空保持）</span><input id="set-agent-key" type="password" placeholder="${hasAgentKey ? "已配置（***）；留空保持" : "未配置"}" autocomplete="new-password" /></label>
         </div>
+        <datalist id="deepseek-models"><option value="deepseek-flash"></option><option value="deepseek-v4-pro"></option></datalist>
         <label class="check"><input type="checkbox" id="set-agent-key-clear" /> 清除已保存的 apiKey</label>`,
       )}
       ${panel(
         "MQTT",
-        "brokerUrl / clientId / 重连参数；保存后需重启网关",
+        data.managedDemoMqtt ? "一键演示自动管理连接，每次启动分配本地端口。" : "brokerUrl / clientId / 重连参数；保存后需重启网关",
+        data.managedDemoMqtt ? `<div class="notice">本次演示使用 <code>${esc(mqtt.brokerUrl)}</code>，无需填写 MQTT 用户名或密码。模型密钥请填写在上方 Agent 模型区域。</div>` :
         `<div class="grid-2">
           <label class="field"><span>brokerUrl</span><input id="set-mqtt-url" value="${esc(mqtt.brokerUrl || "")}" placeholder="mqtt://127.0.0.1:1884" autocomplete="off" /></label>
           <label class="field"><span>clientId</span><input id="set-mqtt-client" value="${esc(mqtt.clientId || "")}" placeholder="device-agent" autocomplete="off" /></label>
@@ -5215,6 +5861,89 @@
     </form>`;
 
     const statusNode = view.querySelector("#settings-status");
+    const provider = view.querySelector("#set-agent-provider");
+    const model = view.querySelector("#set-agent-model");
+    const base = view.querySelector("#set-agent-base");
+    const key = view.querySelector("#set-agent-key");
+    const test = view.querySelector("#test-model");
+    const resultText = view.querySelector("#model-result");
+    const other = view.querySelector("#other-ai");
+    const cloudButton = view.querySelector("#other-cloud");
+    const localButton = view.querySelector("#other-local");
+    provider.querySelector('[value="custom-cloud"]').textContent = "自定义云端";
+    provider.querySelector('[value="custom-local"]').textContent = "自定义本地";
+    const resetTest = () => { resultText.textContent = provider.value==="custom-local" ? "将向本机模型发送一条简短试答。" : provider.value==="zhipu" ? "发送一条简短试答，免费服务可能限流。" : "将发送一条简短测试消息，可能产生少量费用。"; };
+    function chooseProvider() {
+      const ds = provider.value === "deepseek";
+      const glm = provider.value === "zhipu";
+      const custom = provider.value.startsWith("custom-");
+      const onDevice = provider.value === "custom-local";
+      other.hidden = !custom;
+      for (const [button, selected] of [[cloudButton,!onDevice],[localButton,onDevice]]) {
+        button.className = selected ? "primary" : "ghost";
+        button.setAttribute("aria-pressed", String(selected));
+      }
+      for (const [id, selected] of [["use-glm",glm],["use-deepseek",ds],["use-other-ai",custom]]) {
+        view.querySelector("#"+id).className = selected ? "primary" : "ghost";
+      }
+      view.querySelector("#other-help").textContent = onDevice
+        ? "填写本机 OpenAI 兼容服务的模型 ID 和接口地址。Ollama 示例为 http://127.0.0.1:11434/v1，LM Studio 示例为 http://127.0.0.1:1234/v1。"
+        : "填写云平台提供的模型 ID、HTTPS 接口地址和 API Key。服务需兼容 OpenAI Chat Completions。";
+      view.querySelector("#cloud-ai-info").hidden = !ds && !glm && !custom;
+      view.querySelector("#cloud-privacy").hidden = onDevice;
+      view.querySelector("#cloud-info").textContent = custom ? (onDevice ? "本地服务未启用鉴权时，API Key 可留空。" : "更换接口地址后需重新填写密钥。") : glm ? "智谱免费模型 · 请填写智谱开放平台 API Key，或使用环境变量 ZHIPU_API_KEY。" : "DeepSeek 按量计费，可使用 DEEPSEEK_API_KEY。";
+      model.readOnly = glm;
+      const local = provider.value === "ollama";
+      view.querySelector("#local-ai-info").hidden = !local;
+      key.disabled = local;
+      view.querySelector("#set-agent-key-clear").disabled = local;
+      base.readOnly = ds || local || glm;
+      base.value = glm ? "https://open.bigmodel.cn/api/paas/v4" : local ? "http://127.0.0.1:11434/v1" : ds ? "https://api.deepseek.com" : provider.value === agent.provider ? agent.baseUrl || "" : "";
+      model.value = glm ? "glm-4.7-flash" : provider.value === agent.provider && agent.model ? agent.model : local ? "qwen3:4b-instruct" : ds ? "deepseek-flash" : "";
+      if(custom && provider.value!==agent.provider) {
+        base.value = onDevice ? "http://127.0.0.1:11434/v1" : "";
+        model.value = "";
+      }
+      model.placeholder = onDevice ? "输入已安装的模型 ID，例如 qwen3:4b-instruct" : "输入平台提供的模型 ID";
+      key.value = "";
+      if(ds) model.setAttribute("list","deepseek-models"); else model.removeAttribute("list");
+      key.placeholder = local ? "本地模型无需密钥" : hasAgentKey && provider.value === agent.provider ? "已配置，留空保持" : onDevice ? "本地服务未启用鉴权时可留空" : "请输入对应平台的 API Key";
+      view.querySelector("#set-agent-key-clear").checked = false;
+      resetTest();
+    }
+    chooseProvider();
+    provider.onchange = chooseProvider;
+    view.querySelector("#use-glm").onclick = () => {if(provider.value!=="zhipu"){provider.value="zhipu"; chooseProvider();} key.focus();};
+    function chooseOther(value) {
+      if (provider.value !== value) { provider.value=value; chooseProvider(); }
+      model.focus();
+    }
+    view.querySelector("#use-other-ai").onclick = () => chooseOther(
+      provider.value==="ollama" || provider.value==="custom-local" ? "custom-local" : "custom-cloud"
+    );
+    cloudButton.onclick = () => chooseOther("custom-cloud");
+    localButton.onclick = () => chooseOther("custom-local");
+    base.oninput = () => {
+      key.value = "";
+      key.placeholder = provider.value==="custom-local" ? "无需鉴权可留空" : "更换地址后请重新输入密钥";
+      resetTest();
+    };
+    view.querySelector("#use-deepseek").onclick = () => {
+      if (provider.value !== "deepseek") { provider.value = "deepseek"; chooseProvider(); }
+      key.focus();
+    };
+    key.oninput = model.oninput = resetTest;
+    test.onclick = async () => {
+      test.disabled = true;
+      resultText.textContent = "正在测试连接…";
+      try {
+        const reply = await api("/config/test-model",{method:"POST",body:{provider:provider.value,baseUrl:base.value.trim(),model:model.value.trim(),apiKey:key.value.trim()}});
+        resultText.textContent = reply.ok ? "连接成功。请保存配置并重启演示程序。" :
+          ({401:"密钥无效，请核对。",402:"账户余额不足。",429:"请求过于频繁，请稍后重试。",0:"网络连接失败或超时。"}[reply.status] || "未收到有效回复，HTTP " + reply.status);
+      } catch (error) {
+        resultText.textContent = ({MODEL_API_KEY_REQUIRED:"请先填写所选平台的 API Key。", MODEL_INVALID:"请填写有效的模型 ID。", MODEL_ENDPOINT_INVALID:"云端请使用 HTTPS 地址，本地请输入 localhost 或 127.0.0.1 的服务地址。"})[error.code] || error.message;
+      } finally { test.disabled = false; }
+    };
     const toolAll = view.querySelector("#set-tools-all");
     const toolChecks = Array.from(view.querySelectorAll(".settings-tool"));
     const readWhitelist = toolAll ? bindToolWhitelist(toolAll, toolChecks, configuredTools) : null;
@@ -5261,13 +5990,18 @@
         const changed = (section) => Object.fromEntries(
           Object.entries(fields[section]).filter(([key, value]) => value !== initial[section][key]),
         );
-        const patch = { models: { agent: changed("agent") }, mqtt: changed("mqtt"), voice: changed("voice") };
+        const patch = {
+          models: { agent: changed("agent") },
+          // 一键演示自行管理 broker：写入保存的凭据会让网关连不上临时端口（DORM_CHECK_TIMEOUT）
+          mqtt: data.managedDemoMqtt ? {} : changed("mqtt"),
+          voice: changed("voice"),
+        };
         const agentKey = view.querySelector("#set-agent-key").value.trim();
         if (agentKey) patch.models.agent.apiKey = agentKey;
         else if (view.querySelector("#set-agent-key-clear").checked) patch.models.agent.apiKey = null;
-        const mqttPassword = view.querySelector("#set-mqtt-password").value;
+        const mqttPassword = data.managedDemoMqtt ? "" : view.querySelector("#set-mqtt-password").value;
         if (mqttPassword) patch.mqtt.password = mqttPassword;
-        else if (view.querySelector("#set-mqtt-password-clear").checked) patch.mqtt.password = null;
+        else if (!data.managedDemoMqtt && view.querySelector("#set-mqtt-password-clear").checked) patch.mqtt.password = null;
         const selected = readWhitelist?.();
         if (toolAll && JSON.stringify(selected) !== JSON.stringify(initialWhitelist)) {
           if (!toolAll.checked && selected.length === 0) {

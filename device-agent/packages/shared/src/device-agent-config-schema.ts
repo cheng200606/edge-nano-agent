@@ -14,7 +14,16 @@ export const CONFIG_VERSION = 1;
 export const CLOUD_ROLES = ["standalone", "cloud-all", "cloud-api", "cloud-worker"] as const;
 export type CloudRole = (typeof CLOUD_ROLES)[number];
 
-export const MODEL_PROVIDERS = ["mock", "openai", "volcengine"] as const;
+export const MODEL_PROVIDERS = [
+  "mock",
+  "openai",
+  "volcengine",
+  "deepseek",
+  "ollama",
+  "zhipu",
+  "custom-cloud",
+  "custom-local",
+] as const;
 export type ModelProvider = (typeof MODEL_PROVIDERS)[number];
 
 export const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;

@@ -128,10 +128,8 @@
 - **SSO 端点返回 501**：配置 issuer / clientId 时错误码为 SSO_VERIFICATION_UNAVAILABLE。真实 IdP 集成仍待实现。
 
 ## Git 与协作
-- 远程 `origin` = github.com/cheng200606/edge-nano-agent，主分支 `main`，conventional commits 直接提交 main
-- **`main` 可能被另一条开发线推新提交**：每次推送前必须先 `git fetch origin`；若 `HEAD..origin/main` 非空，
-  先 `git rebase origin/main` 再推
+- 远程 `origin` = github.com/cheng200606/edge-nano-agent，主分支 `main`。每次工作从最新的 `origin/main` 创建独立的 `codex/*` 分支，使用 Conventional Commits 提交，推送该分支后向 `main` 创建 PR，默认使用 Draft PR。禁止直接提交或推送 `main`。
+- 推送前先执行 `git fetch origin`。若 `origin/main` 已更新，首次推送的分支先 `git rebase origin/main`，已发布的分支合并最新 `origin/main` 后再推送。
 - **绝不 force push**。分叉时宁可另开分支（如 `feat/m5-m8`）保存工作，也不要覆盖对方提交
 - 自己的实验性工作线要推命名的远程分支做存档，别只留本地
-- **提交作者使用 `berdyfay <2179044007@qq.com>`**（仓库 owner 是 `cheng200606`，本机以协作者身份推送）；
-  需在 GitHub 账号 `berdyfay` 的 Settings → Emails 里验证该邮箱，提交才会关联到该账号
+- **提交作者应与实际贡献者一致。** 整理或重建已有提交时保留原作者。新建提交时使用实际贡献者的 Git 身份，不用固定账号覆盖作者。

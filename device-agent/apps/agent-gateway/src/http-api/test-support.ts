@@ -34,6 +34,7 @@ import { type ApiRouter, createApiRouter } from "./routes";
 export const MIGRATIONS_FOLDER = join(import.meta.dir, "..", "..", "..", "..", "drizzle");
 
 export interface ApiFixtureOptions {
+  managedDemoMqtt?: boolean;
   config?: DeviceAgentConfig;
   /** health 里那个 stub 依赖是否就绪（默认 true） */
   ready?: boolean;
@@ -75,6 +76,7 @@ export function createApiFixture(options: ApiFixtureOptions = {}): ApiFixture {
 
   const config = options.config ?? loadDefaultDeviceAgentConfig();
   const deps: ApiDeps = {
+    managedDemoMqtt: options.managedDemoMqtt,
     service,
     config,
     health,

@@ -12,9 +12,9 @@ import { ApplianceBank } from "./appliance-bank";
 import {
   findAppliance,
   inferPower,
-  planSignature,
   POWER_KNOWLEDGE,
   type PowerLoad,
+  planSignature,
 } from "./power-knowledge";
 import type { Strategy } from "./power-strategy";
 
@@ -71,15 +71,16 @@ describe("inferPower downgrade", () => {
     expect(plan.required).toBe(550);
   });
 
-  test("降档不足时回退到切断", () => {
+  test("降档不足时保留一台低档加热器", () => {
     const loads = overloadedDorm();
-    // 再插入两台加热器：全部降档也只能释放 600 W + 600 W，缺口更大
+    // 四台加热器仅降档仍超预算，混合方案保留一台在线
     loads.push(load("6", "heater", 850));
     loads.push(load("7", "heater", 850));
     loads.push(load("8", "heater", 850));
     const plan = inferPower(loads, true, POWER_KNOWLEDGE, strategy(true));
     expect(plan.outcome).toBe("shed");
-    expect(plan.downgrades).toHaveLength(0);
+    expect(plan.downgrades).toHaveLength(1);
+    expect(plan.targets).toHaveLength(3);
     expect(plan.projected).toBeLessThanOrEqual(plan.budget);
   });
 
@@ -132,7 +133,7 @@ describe("ApplianceBank 执行降档方案", () => {
     now -= 1_000;
 
     expect(event?.event).toBe("appliance_overload");
-    const episode = event!.payload.episodeId;
+    const episode = event?.payload.episodeId;
     const signature = planSignature(bank.snapshot(now).reasoning);
     expect(signature).toBe("|5:250");
 
@@ -170,4 +171,47 @@ describe("ApplianceBank 执行降档方案", () => {
       now += 1_000;
     }
   });
+});
+
+test("mixed plan executes once and verifies the two independent load states", () => {
+  const bank = new ApplianceBank(
+    ["light", "router", "desk", "fan", "heater", "heater"],
+    () => 1000,
+    () => POWER_KNOWLEDGE,
+    () => ({ ...strategy(true), version: 1 }),
+  );
+  bank.sample(1000);
+  bank.sample(2000);
+  const { inventory, event } = bank.sample(3000);
+  const plan = inventory.reasoning;
+  expect(plan.targets).toHaveLength(1);
+  expect(plan.downgrades).toHaveLength(1);
+  const episode = event?.payload.episodeId;
+  expect(bank.apply(episode, plan.targets.join(","), "bad", 3000)).toBe(false);
+  expect(bank.apply(episode, planSignature(plan), "mixed", 3000)).toBe(true);
+  expect(bank.apply(episode, planSignature(plan), "duplicate", 3000)).toBe(false);
+  const result = bank.sample(4000);
+  expect(result.audit?.status).toBe("verified");
+  expect(result.inventory.totalPowerW).toBe(650);
+  expect(
+    result.inventory.units.filter((u) => u.modelId === "heater" && u.on).map((u) => u.watts),
+  ).toEqual([250]);
+});
+test("an unanswered downgrade gets a fresh episode after the retry interval", () => {
+  const bank = new ApplianceBank(
+    ["light", "router", "desk", "fan", "heater"],
+    () => 1000,
+    () => POWER_KNOWLEDGE,
+    () => ({ ...strategy(true), version: 1 }),
+  );
+  bank.sample(1000);
+  bank.sample(2000);
+  const first = bank.sample(3000).event;
+  for (let t = 4000; t < 9000; t += 1000) expect(bank.sample(t).event).toBeUndefined();
+  const next = bank.sample(9000);
+  expect(next.event?.event).toBe("appliance_overload");
+  expect(next.event?.payload.episodeId).not.toBe(first?.payload.episodeId);
+  expect(
+    bank.apply(first?.payload.episodeId, planSignature(next.inventory.reasoning), "late", 9000),
+  ).toBe(false);
 });
