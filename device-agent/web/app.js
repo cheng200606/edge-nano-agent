@@ -5962,7 +5962,7 @@
           temperature: number("#set-agent-temp", "temperature"),
           maxTokens: number("#set-agent-max", "maxTokens"),
         },
-        mqtt: {
+        mqtt: data.managedDemoMqtt ? {} : {
           brokerUrl: view.querySelector("#set-mqtt-url").value.trim(),
           clientId: view.querySelector("#set-mqtt-client").value.trim(),
           keepAliveSeconds: number("#set-mqtt-keepalive", "keepAliveSeconds"),
@@ -5993,7 +5993,7 @@
         const patch = {
           models: { agent: changed("agent") },
           // 一键演示自行管理 broker：写入保存的凭据会让网关连不上临时端口（DORM_CHECK_TIMEOUT）
-          mqtt: data.managedDemoMqtt ? {} : changed("mqtt"),
+          mqtt: data.managedDemoMqtt ? undefined : changed("mqtt"),
           voice: changed("voice"),
         };
         const agentKey = view.querySelector("#set-agent-key").value.trim();
@@ -6018,8 +6018,12 @@
         const result = await saveConfigPatch(patch);
         initial = fields;
         initialWhitelist = selected;
-        for (const selector of ["#set-agent-key", "#set-mqtt-password"]) view.querySelector(selector).value = "";
-        for (const selector of ["#set-agent-key-clear", "#set-mqtt-password-clear"]) view.querySelector(selector).checked = false;
+        key.value = "";
+        view.querySelector("#set-agent-key-clear").checked = false;
+        if (!data.managedDemoMqtt) {
+          view.querySelector("#set-mqtt-password").value = "";
+          view.querySelector("#set-mqtt-password-clear").checked = false;
+        }
         statusNode.innerHTML = restartRequiredNotice(result);
         toast("配置已保存", "success");
       } catch (error) {

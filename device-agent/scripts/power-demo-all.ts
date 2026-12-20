@@ -7,6 +7,7 @@ const root = join(import.meta.dir, "..");
 const exe =
   process.env.POWER_MOSQUITTO_EXECUTABLE ??
   [
+    join(root, "tools", "mosquitto"),
     process.env.MOSQUITTO_DIR,
     join(root, ".device_agent", "mosquitto-portable"),
     "D:/dsh/bianyuan/mosquitto",
