@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>多场景用电安全与限电自治系统 · 设备模拟器</title>
+<style>
+*{box-sizing:border-box}body{background:#eff4f2;color:#173936;font:16px/1.6 system-ui;margin:0}main{max-width:980px;margin:auto;padding:5vh 4%}header{background:#103e3b;color:white;padding:26px;border-radius:18px}h1{font-size:24px;margin:0}strong{font-size:38px;display:block}section,article{display:flex;align-items:center;flex-wrap:wrap;gap:12px}section{margin:18px 0}article{background:white;padding:16px;margin:10px 0;border-radius:12px}b{flex:1;min-width:170px}small{color:#496666}select,button,input{font:inherit;border:1px solid #9bb5b0;border-radius:8px;padding:8px;background:white;color:#173936;max-width:100%}button{background:#09695c;color:white;border:none;padding:9px 16px;cursor:pointer}button:last-child:not(#plug){background:#e8efed;color:#164740}button:disabled{opacity:.45;cursor:default}input{width:98px}output{display:block;color:#994328}#message{color:#c2f4e6}
+</style>
+<main><header><h1>多场景用电安全与限电自治系统 · 模拟插座</h1><strong id="meter">等待遥测</strong><div id="message">请先启动用电演示</div></header>
+<section><select aria-label="场景" id="scene"></select><select aria-label="用电器" id="model"></select><button id="plug" disabled>接入设备</button></section>
+<output id="feedback" aria-live="polite"></output><div id="units"></div><small>仅操作模拟负载。功率和处置结果由 MQTT 遥测更新，限电方案由边缘节点决定。</small></main>
+<script>
+const $=id=>document.getElementById(id), token=location.hash.slice(1), scene=$("scene"),model=$("model");
+let data,busy=false,stamp="";
+async function request(path,body){
+ const res=await fetch(path,{method:body?"POST":"GET",headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:body?JSON.stringify(body):undefined});
+ if(!res.ok)throw Error(res.status===401?"请打开终端提供的完整链接":"请求未完成，请核对设备状态与可用功率");
+ return res.json();
+}
+async function send(action,value,watts){
+ if(busy)return;
+ busy=true;render();
+ try{await request("/socket",{node:scene.value,action,value,watts});$("feedback").textContent="设备端已接收，等待遥测更新。"}
+ catch(e){$("feedback").textContent=e.message}
+ finally{busy=false;render()}
+}
+function render(){
+ const row=data?.samples[scene.value],stale=!row||Date.now()-row.ts>3000,inv=row?.values.inventory;
+ const models=inv?.recommendations??data?.models??[];
+ const signature=JSON.stringify(models);
+ if(data && signature!==model.dataset.signature){
+   const selected=model.value||"heater";
+   model.replaceChildren(...models.map(m=>new Option(m.label+" · "+m.rated+" W",m.id)));
+   model.value=models.some(m=>m.id===selected)?selected:"";
+   model.dataset.signature=signature;
+ }
+ $("plug").disabled=busy||!model.value||stale||inv.units.length>=12;
+ $("meter").textContent=stale?"等待新遥测":inv.totalPowerW+" W / "+inv.limit+" W";
+ $("message").textContent=stale?"检查 MQTT 与模拟设备连接":inv.decision||"正在监测负载";
+ const sig=JSON.stringify([scene.value,stale,inv?.units]);
+ if(sig!==stamp){
+ stamp=sig;$("units").replaceChildren();
+ if(!stale)for(const u of inv.units){
+ const card=document.createElement("article"),title=document.createElement("b");
+ title.textContent="#"+u.key+"  "+u.label+" · "+(u.on?u.watts+" W":"已停用");card.append(title);
+ function button(label,fn){const el=document.createElement("button");el.textContent=label;el.onclick=fn;card.append(el)}
+ if(u.on){const field=document.createElement("input");field.type="number";field.min=0;field.max=u.rated;field.value=u.watts;field.required=true;field.setAttribute("aria-label",u.label+"功率 W");card.append(field);button("调节 W",()=>field.reportValidity()&&send("usage",u.key,field.valueAsNumber))}
+ else button("恢复",()=>send("resume",u.key));
+ button("拔出",()=>send("remove",u.key));$("units").append(card);
+ }}
+ for(const btn of document.querySelectorAll("article button"))btn.disabled=busy;
+}
+model.onchange=render;scene.onchange=()=>{$("feedback").textContent="";render()};$("plug").onclick=()=>send("add",model.value);
+async function refresh(){
+ try{data=await request("/state");for(const s of data.scenes)if(!Array.from(scene.options).some(o=>o.value===s.deviceId))scene.add(new Option(s.label,s.deviceId));
+}catch(e){data=null;$("feedback").textContent=e.message}
+ render();setTimeout(refresh,900)
+}
+refresh();
+</script></html>

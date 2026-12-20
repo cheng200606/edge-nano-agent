@@ -44,7 +44,10 @@ export const DEFAULT_MAX_TOKENS = 2048;
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
 /** 各 provider 的默认 baseUrl。留空时兜底，避免真模型分支拿到空串。 */
-const DEFAULT_BASE_URLS: Record<string, string> = {
+export const DEFAULT_BASE_URLS: Record<string, string> = {
+  zhipu: "https://open.bigmodel.cn/api/paas/v4",
+  deepseek: "https://api.deepseek.com",
+  ollama: "http://127.0.0.1:11434/v1",
   openai: "https://api.openai.com/v1",
   volcengine: "https://ark.cn-beijing.volces.com/api/v3",
 };
@@ -58,14 +61,39 @@ const DEFAULT_BASE_URLS: Record<string, string> = {
  */
 export function resolveAgentModel(cfg: ModelConfig): Model<Api> {
   const isMock = cfg.provider === "mock";
-  const id = cfg.model.trim() || (isMock ? MOCK_MODEL_ID : `${cfg.provider}-default`);
+  const local = cfg.provider === "ollama";
+  const deepseek = cfg.provider === "deepseek";
+  const glm = cfg.provider === "zhipu";
+  const id = glm
+    ? "glm-4.7-flash"
+    : cfg.model.trim() ||
+      (isMock
+        ? MOCK_MODEL_ID
+        : local
+          ? "qwen3:4b-instruct"
+          : deepseek
+            ? "deepseek-flash"
+            : `${cfg.provider}-default`);
   return {
     id,
     name: id,
     api: isMock ? MOCK_API : "openai-completions",
     provider: cfg.provider,
-    baseUrl: cfg.baseUrl.trim() || DEFAULT_BASE_URLS[cfg.provider] || "",
-    reasoning: false,
+    baseUrl:
+      local || deepseek || glm
+        ? DEFAULT_BASE_URLS[cfg.provider]
+        : cfg.baseUrl.trim() || DEFAULT_BASE_URLS[cfg.provider] || "",
+    reasoning: deepseek || glm,
+    ...(local || glm || cfg.provider.startsWith("custom-")
+      ? {
+          compat: {
+            supportsStore: false,
+            supportsDeveloperRole: false,
+            maxTokensField: "max_tokens" as const,
+            ...(glm ? { thinkingFormat: "zai" as const } : {}),
+          },
+        }
+      : {}),
     input: ["text"],
     cost: { ...ZERO_COST },
     contextWindow: DEFAULT_CONTEXT_WINDOW,
@@ -85,16 +113,38 @@ export function createAgentStreamFn(cfg: ModelConfig): StreamFn {
   if (cfg.provider === "mock") return createMockStreamFn();
 
   const realStreamFn: StreamFn = async (model, context, options) => {
+    const cloud = cfg.provider === "deepseek" || cfg.provider === "zhipu";
+    const key =
+      cfg.provider === "ollama"
+        ? "ollama"
+        : options?.apiKey?.trim() ||
+          cfg.apiKey.trim() ||
+          cloudKey(cfg.provider) ||
+          (cfg.provider === "custom-local" ? "local" : undefined);
+    if ((cloud || cfg.provider === "custom-cloud") && !key)
+      throw new Error(cfg.provider.toUpperCase() + "_API_KEY_REQUIRED");
     const { streamSimple } = await import("@earendil-works/pi-ai/api/openai-completions");
-    return streamSimple(model as Model<"openai-completions">, context, options);
+    return streamSimple(
+      model as Model<"openai-completions">,
+      context,
+      key ? { ...options, apiKey: key } : options,
+    );
   };
   return realStreamFn;
+}
+
+export function cloudKey(provider: ModelConfig["provider"]) {
+  if (provider === "deepseek") return process.env.DEEPSEEK_API_KEY?.trim();
+  if (provider === "zhipu") return process.env.ZHIPU_API_KEY?.trim();
+  return undefined;
 }
 
 /** 供日志与 /api/version 使用：只露 provider/model，绝不露 apiKey。 */
 export function describeModel(cfg: ModelConfig): { provider: string; model: string } {
   return {
     provider: cfg.provider,
-    model: cfg.model.trim() || (cfg.provider === "mock" ? MOCK_MODEL_ID : "<unset>"),
+    model: ["mock", "deepseek", "ollama", "zhipu"].includes(cfg.provider)
+      ? resolveAgentModel(cfg).id
+      : cfg.model.trim() || "<unset>",
   };
 }

@@ -1,4 +1,5 @@
 import type { DatabaseHandle } from "@device-agent/persistence/db/client";
+import { products } from "@device-agent/persistence/db/schema-core";
 import { deviceOnboarding } from "@device-agent/persistence/db/schema-onboarding";
 import type { DeviceService } from "@device-agent/persistence/device-service";
 import { validateDeviceSpec } from "@device-agent/shared/device-spec-schema";
@@ -45,6 +46,15 @@ export function parseOnboardingDraft(input: unknown) {
   return { ...draft.data, deviceSpec: data };
 }
 
+export const simulationProfile = z
+  .object({
+    rated: z.number().int().min(1).max(100000),
+    priority: z.number().int().min(0).max(3),
+    allowShedding: z.boolean(),
+  })
+  .strict()
+  .refine((x) => x.allowShedding === x.priority >= 2);
+
 export function readPublishedPowerCatalog(handle: Pick<DatabaseHandle, "db">): PowerCatalog {
   const approved = handle.db
     .select()
@@ -52,12 +62,45 @@ export function readPublishedPowerCatalog(handle: Pick<DatabaseHandle, "db">): P
     .where(isNotNull(deviceOnboarding.catalogVersion))
     .orderBy(desc(deviceOnboarding.catalogVersion))
     .all();
+  const simulated = handle.db
+    .select({ id: products.id, name: products.name, metadata: products.metadata })
+    .from(products)
+    .orderBy(products.id)
+    .all()
+    .flatMap((row) => {
+      const parsed = z.object({ powerSimulation: simulationProfile }).safeParse(row.metadata);
+      if (
+        !parsed.success ||
+        findAppliance(row.id) ||
+        approved.some((a) => a.modelId === row.id) ||
+        row.id === DORM_PRODUCT
+      )
+        return [];
+      const { rated, priority, allowShedding } = parsed.data.powerSimulation;
+      return [
+        {
+          id: row.id,
+          label: row.name,
+          rated,
+          priority,
+          marker: "",
+          protection: allowShedding ? ("interruptible" as const) : ("essential" as const),
+          category: "device" as const,
+          knowledgeId: "device." + row.id,
+          source: "console.simulation",
+        },
+      ];
+    });
+  const baseVersion = approved.length
+    ? `${POWER_KNOWLEDGE.version}+local.${approved[0].catalogVersion}`
+    : POWER_KNOWLEDGE.version;
   return {
-    version: approved.length
-      ? `${POWER_KNOWLEDGE.version}+local.${approved[0].catalogVersion}`
-      : POWER_KNOWLEDGE.version,
+    version: simulated.length
+      ? baseVersion + "+sim." + Bun.hash(JSON.stringify(simulated)).toString(16)
+      : baseVersion,
     appliances: [
       ...POWER_KNOWLEDGE.appliances,
+      ...simulated,
       ...approved.flatMap((row) => {
         const draft = draftSchema.safeParse(row.draft);
         if (!draft.success || !draft.data.power || !row.modelId) return [];
@@ -89,6 +132,7 @@ export class DeviceOnboarding {
   constructor(
     private readonly handle: DatabaseHandle,
     private readonly devices: DeviceService,
+    private readonly scenes = POWER_SCENES,
   ) {}
 
   catalog() {
@@ -105,7 +149,7 @@ export class DeviceOnboarding {
   }
 
   observe(productId: string, deviceId: string, values: Record<string, unknown>) {
-    if (productId === DORM_PRODUCT && POWER_SCENES.some((scene) => scene.deviceId === deviceId)) {
+    if (productId === DORM_PRODUCT && this.scenes.some((scene) => scene.deviceId === deviceId)) {
       const inventory = z
         .object({
           inventory: z.object({
@@ -134,7 +178,7 @@ export class DeviceOnboarding {
     if (
       productId !== DORM_PRODUCT ||
       eventName !== "power_device_discovered" ||
-      !POWER_SCENES.some((scene) => scene.deviceId === deviceId)
+      !this.scenes.some((scene) => scene.deviceId === deviceId)
     )
       return;
     const reported = z.object({ modelId: onboardingModelId }).passthrough().safeParse(payload);

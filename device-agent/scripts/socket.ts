@@ -80,7 +80,7 @@ if (import.meta.main) {
       );
       process.stdout.write(
         result === "pending"
-          ? "已发现未知型号，请到控制台「创建产品 → 设备发现与接入审核」处理。\n"
+          ? "已发现未知型号，请到控制台「创建设备模型 → 设备发现与接入审核」处理。\n"
           : "模拟插座已收到操作。\n",
       );
     } catch (error) {

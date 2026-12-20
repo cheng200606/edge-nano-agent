@@ -89,6 +89,7 @@ test("correlates measured changes, command receipt and verification, then review
   try {
     const diagnose = await (await post({ action: "diagnose", episodeId })).json();
     expect(diagnose).toMatchObject({
+      downgradePreview: { compared: 1, avoided: 1, examples: [eventId] },
       incident: {
         eventId,
         previousWatts: 400,
@@ -207,6 +208,28 @@ test("validates model-drafted strategies and leaves the runtime on its reviewed 
       },
     });
     expect(readPowerStrategy(db, node)).toBeUndefined();
+  } finally {
+    db.close();
+  }
+});
+
+test("switch preview scopes model suggestions to this node without issuing commands", async () => {
+  const { db, post } = fixture(async (request) => {
+    expect(request.executionPolicy?.toolNames).toEqual([]);
+    return {
+      status: "completed",
+      text: JSON.stringify({ key: "4", power: "off" }),
+      events: [],
+      persistedMessages: 0,
+      sessionId: request.sessionId,
+    };
+  });
+  try {
+    const before = db.sqlite.query("SELECT COUNT(*) AS n FROM device_commands").get();
+    const response = await post({ action: "switch-preview", question: "让循环扇休息一会儿" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ key: "4", modelId: "fan", power: "off" });
+    expect(db.sqlite.query("SELECT COUNT(*) AS n FROM device_commands").get()).toEqual(before);
   } finally {
     db.close();
   }

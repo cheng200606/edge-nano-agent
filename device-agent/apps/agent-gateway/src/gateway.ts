@@ -20,6 +20,7 @@ import {
 import { DeviceService } from "@device-agent/persistence/device-service";
 import {
   type DeviceAgentConfig,
+  loadDefaultDeviceAgentConfig,
   loadDeviceAgentConfig,
   summarizeConfig,
 } from "@device-agent/shared/device-agent-config";
@@ -38,7 +39,6 @@ import {
   DORM_PRODUCT,
   DORM_SAMPLE_MS,
   DORM_TELEMETRY_TIMEOUT_MS,
-  POWER_SCENES,
 } from "./devices/dorm-power";
 import { attachIngress } from "./devices/mqtt-ingress";
 import { MqttLink } from "./devices/mqtt-link";
@@ -50,6 +50,7 @@ import { DeviceSimulator } from "./devices/simulator";
 import type { ApiDeps } from "./http-api/api-context";
 import { createChatHandler } from "./http-api/chat";
 import { createDeviceOnboardingHandler } from "./http-api/device-onboarding-api";
+import { createSceneRegistry, previewCreation, type SceneFactory } from "./http-api/power-creation";
 import { createPowerIntelligenceHandler } from "./http-api/power-intelligence-api";
 import { createResourceHandler } from "./http-api/resources";
 import { createApiRouter } from "./http-api/routes";
@@ -79,6 +80,9 @@ export interface GatewayHandle {
 }
 
 export interface GatewayOptions {
+  demoBrokerUrl?: string;
+  managedDemoMqtt?: boolean;
+  startPowerScene?: SceneFactory;
   setDormDemand?: (watts: number, deviceId: string) => void;
   sourceDir?: string;
   home?: string;
@@ -104,6 +108,11 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
 
   bootstrapLog.info("Loading configuration", { home });
   const loaded = loadDeviceAgentConfig(home);
+  // The private launcher owns an anonymous loopback broker with a fresh port.
+  // Never reuse credentials saved for an external MQTT server.
+  if (opts.managedDemoMqtt && opts.demoBrokerUrl)
+    loaded.config.mqtt = loadDefaultDeviceAgentConfig().mqtt;
+  if (opts.demoBrokerUrl) loaded.config.mqtt.brokerUrl = opts.demoBrokerUrl;
 
   configureLogging({
     level: loaded.config.logging.level,
@@ -128,7 +137,8 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
   ]);
   const applied = ensureSchema(handle, migrationsFolder);
   const service = new DeviceService(handle);
-  const onboarding = new DeviceOnboarding(handle, service);
+  const registry = createSceneRegistry(service, opts.startPowerScene);
+  const onboarding = new DeviceOnboarding(handle, service, registry.scenes);
   // LU-13：AI 用量账本与 TurnService 共用同一个 SQLite 句柄（同事务域，不另开连接）
   const aiUsage = new AiUsageService(handle, loaded.config.aiCredits);
   log.info("database ready", { path: dbPath, appliedMigrations: applied.applied });
@@ -169,6 +179,7 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
             event,
             onboarding.catalog(),
             readPowerStrategy(handle, deviceId),
+            registry.scenes,
           );
         }
         return event;
@@ -234,6 +245,7 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
   const handlePowerIntelligence = createPowerIntelligenceHandler(
     new PowerIntelligence(handle, service, () => onboarding.catalog()),
     turn,
+    registry.scenes,
   );
 
   // ---------------- 技能 / 工作流 / 定时（M5–M8） ----------------
@@ -242,6 +254,8 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
   const startedAt = Date.now();
   const skills = createRuntimeSkills({ logger: createLogger("Skills") });
   const apiDeps: ApiDeps = {
+    managedDemoMqtt: Boolean(opts.managedDemoMqtt && opts.demoBrokerUrl),
+    powerCatalog: () => onboarding.catalog(),
     service,
     config: loaded.config,
     health,
@@ -288,6 +302,7 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
   });
   // 既有的 resources 处理器（本仓库新路由之外的那部分）
   const resourceHandler = createResourceHandler({
+    powerCatalog: apiDeps.powerCatalog,
     service,
     dispatcher,
     logger: log,
@@ -326,6 +341,19 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
         // /products/:productId 会先把它当成 productId=validate 并返回 405。
         // 这条路径既有实现没有对应能力，必须直接交给新路由表。
         const url = new URL(req.url);
+        if (
+          url.pathname === "/api/dorm-power/scenes" ||
+          url.pathname === "/api/dorm-power/creation-preview"
+        ) {
+          if (req.method !== "POST")
+            return new Response(null, { status: 405, headers: { Allow: "POST" } });
+          if (req.headers.get("content-type")?.split(";")[0].trim() !== "application/json")
+            return Response.json({ code: "JSON_REQUIRED" }, { status: 415 });
+          const input = await req.json().catch(() => null);
+          return url.pathname.endsWith("/scenes")
+            ? registry.create(input)
+            : previewCreation(input, turn, req.signal);
+        }
         if (url.pathname === "/api/device-onboarding") return handleOnboarding(req);
         if (url.pathname === "/api/dorm-power/intelligence") return handlePowerIntelligence(req);
         if (url.pathname === "/api/dorm-power/knowledge") {
@@ -344,14 +372,14 @@ export async function startGateway(opts: GatewayOptions = {}): Promise<GatewayHa
         }
         if (url.pathname === "/api/dorm-power") {
           const device = url.searchParams.get("deviceId") ?? DORM_DEVICE;
-          const scene = POWER_SCENES.find((item) => item.deviceId === device);
+          const scene = registry.scenes.find((item) => item.deviceId === device);
           if (!scene) return Response.json({ code: "SCENE_UNKNOWN" }, { status: 404 });
           if (req.method === "GET") {
             const row = service.getDeviceInProduct(DORM_PRODUCT, device);
             return Response.json(
               {
                 scene,
-                overview: POWER_SCENES.map(({ deviceId, label }) => {
+                overview: registry.scenes.map(({ deviceId, label }) => {
                   const current = service.getDeviceInProduct(DORM_PRODUCT, deviceId);
                   const values = current?.reportedState as { totalPowerW?: number } | undefined;
                   return {

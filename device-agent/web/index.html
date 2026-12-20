@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Device Agent 控制台</title>
+    <title>多场景用电安全与限电自治系统 · 控制台</title>
     <link rel="stylesheet" href="__APP_CSS__" />
   </head>
   <body>
@@ -11,16 +11,16 @@
     <div id="app" class="app-shell">
       <aside class="sidebar" id="sidebar">
         <div class="brand">
-          <span class="brand-mark" aria-hidden="true"><i></i></span>
+          <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="23" height="23" fill="currentColor"><path d="M14 1 3 14h8l-1 9 11-13h-8z"/></svg></span>
           <div class="brand-text">
-            <strong>Device Agent</strong>
-            <span>边缘设备控制台</span>
+            <strong>多场景用电安全与限电自治系统</strong>
+            <span>控制台</span>
           </div>
         </div>
         <nav class="nav" id="nav" aria-label="工作区">
           <a href="/workspace/monitoring" data-nav="monitoring"><span class="nav-ico" aria-hidden="true">◈</span><span>实时监控</span></a>
-          <a href="/workspace/devices" data-nav="devices"><span class="nav-ico" aria-hidden="true">▤</span><span>产品与设备</span></a>
-          <a href="/workspace/create" data-nav="create"><span class="nav-ico" aria-hidden="true">+</span><span>创建产品</span></a>
+          <a href="/workspace/devices" data-nav="devices"><span class="nav-ico" aria-hidden="true">▤</span><span>模型与设备</span></a>
+          <a href="/workspace/create" data-nav="create"><span class="nav-ico" aria-hidden="true">+</span><span>创建设备模型</span></a>
           <a href="/workspace/tools" data-nav="tools"><span class="nav-ico" aria-hidden="true">⚙</span><span>工具与技能</span></a>
           <a href="/workspace/workflows" data-nav="workflows"><span class="nav-ico" aria-hidden="true">⇄</span><span>工作流</span></a>
           <a href="/workspace/schedules" data-nav="schedules"><span class="nav-ico" aria-hidden="true">◷</span><span>定时任务</span></a>
@@ -42,13 +42,14 @@
           </div>
           <div class="topbar-right">
             <label class="select-wrap">
-              <span>产品</span>
+              <span>设备模型</span>
               <select id="product-select"></select>
             </label>
             <label class="select-wrap" id="device-select-wrap">
               <span>设备</span>
               <select id="device-select"></select>
             </label>
+            <button type="button" id="new-scene" class="primary" hidden>＋ 新建节点</button>
             <button type="button" id="theme-toggle" class="ghost theme-toggle" aria-label="深色主题" aria-pressed="false" title="切换主题"><span aria-hidden="true">◐</span></button>
           </div>
         </header>

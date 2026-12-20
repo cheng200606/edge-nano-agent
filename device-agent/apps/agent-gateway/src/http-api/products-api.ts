@@ -15,6 +15,9 @@
  */
 import { validateDeviceSpec } from "@device-agent/shared/device-spec-schema";
 
+import { onboardingModelId, simulationProfile } from "../devices/device-onboarding";
+import { DORM_PRODUCT } from "../devices/dorm-power";
+import { POWER_KNOWLEDGE } from "../devices/power-knowledge";
 import type { ApiDeps } from "./api-context";
 import { API_CODES, badRequest, conflict, notFound, withErrorHandling } from "./errors";
 import { requireProduct, toProductVersionView, toProductView } from "./resource-lookup";
@@ -62,10 +65,54 @@ const UPDATE_FIELDS = [
 /** 校验端点只接受 deviceSpec：这是「校验结果」，其余字段一律视为请求错误。 */
 const VALIDATE_FIELDS = ["deviceSpec"] as const;
 
+export function simulationGuards(deps: Pick<ApiDeps, "service" | "powerCatalog">) {
+  const { service } = deps;
+  function checkSimulation(id: string, name: string, metadata: unknown, existing = false) {
+    if (!metadata || typeof metadata !== "object" || !("powerSimulation" in metadata)) return;
+    if (
+      !simulationProfile.safeParse(metadata.powerSimulation).success ||
+      !onboardingModelId.safeParse(id).success ||
+      !name.trim() ||
+      name.length > 48
+    )
+      throw badRequest(
+        API_CODES.VALIDATION_FAILED,
+        "Invalid simulation rating, priority, consent, label or identifier",
+      );
+    const catalog = deps.powerCatalog?.() ?? POWER_KNOWLEDGE;
+    if (
+      id === DORM_PRODUCT ||
+      catalog.appliances.some(
+        (m) =>
+          !(existing && m.id === id && m.source === "console.simulation") &&
+          (m.id === id || m.label === name),
+      )
+    )
+      throw conflict(
+        API_CODES.PRODUCT_ALREADY_EXISTS,
+        "Simulation identifier or label already used",
+      );
+  }
+  function guardConnected(id: string, metadata: unknown) {
+    if (!metadata || typeof metadata !== "object" || !("powerSimulation" in metadata)) return;
+    for (const device of service.listDevices(DORM_PRODUCT)) {
+      const state = device.reportedState as {
+        inventory?: { units?: { modelId: string }[] };
+      } | null;
+      const units = state?.inventory?.units;
+      if (Array.isArray(units) && units.some((unit) => unit?.modelId === id))
+        throw conflict("SIMULATION_IN_USE", "Unplug all simulated instances first");
+    }
+  }
+
+  return { checkSimulation, guardConnected };
+}
+
 export function createProductRoutes(deps: ApiDeps): Route[] {
   const log = deps.logger.child("products");
   const { service } = deps;
 
+  const { checkSimulation, guardConnected } = simulationGuards(deps);
   return [
     byMethod("/products", {
       GET: withErrorHandling(async (req) => {
@@ -96,6 +143,7 @@ export function createProductRoutes(deps: ApiDeps): Route[] {
             productId: id,
           });
         }
+        checkSimulation(id, name, body.metadata);
         const row = service.upsertProduct({
           id,
           name,
@@ -147,6 +195,13 @@ export function createProductRoutes(deps: ApiDeps): Route[] {
         const body = await readJsonBody(req);
         assertKnownFields(body, UPDATE_FIELDS);
         assertHasUpdates(body, UPDATE_FIELDS);
+        if (body.metadata !== undefined) guardConnected(productId, existing.metadata);
+        checkSimulation(
+          productId,
+          typeof body.name === "string" ? body.name : existing.name,
+          body.metadata ?? existing.metadata,
+          true,
+        );
         const row = service.upsertProduct({
           id: productId,
           name:
@@ -167,7 +222,7 @@ export function createProductRoutes(deps: ApiDeps): Route[] {
 
       DELETE: withErrorHandling(async (_req, params) => {
         const productId = readPathParam(params, "productId");
-        requireProduct(service, productId);
+        guardConnected(productId, requireProduct(service, productId).metadata);
         service.deleteProduct(productId);
         return jsonResponse({ deleted: true, productId });
       }, log),

@@ -6,7 +6,7 @@ import {
   telemetryTopic,
 } from "@device-agent/iot-platform/providers/default";
 import { createLogger, type Logger } from "../utils/logger";
-import { ApplianceBank, INVENTORY_COMMAND } from "./appliance-bank";
+import { ApplianceBank, INVENTORY_COMMAND, SWITCH_COMMAND } from "./appliance-bank";
 import { onboardingModelId } from "./device-onboarding";
 import {
   DORM_PRODUCT,
@@ -43,13 +43,14 @@ export function makePowerSimulator(
   appliances: boolean,
   catalog?: () => PowerCatalog,
   strategy?: () => SavedStrategy | undefined,
+  template = scene.deviceId,
 ) {
   return new DormPowerSimulator(
     broker.href,
     createLogger(scene.deviceId),
     scene,
     appliances
-      ? new ApplianceBank(applianceSeed[scene.deviceId], Date.now, catalog, strategy)
+      ? new ApplianceBank(applianceSeed[template], Date.now, catalog, strategy)
       : undefined,
   );
 }
@@ -163,7 +164,10 @@ export class DormPowerSimulator {
     }
     if (this.bank) {
       const { inventory, event, audit } = this.bank.sample(now);
-      const values = { totalPowerW: inventory.totalPowerW, inventory };
+      const values = {
+        totalPowerW: inventory.totalPowerW,
+        inventory: { ...inventory, sceneLabel: this.scene.label },
+      };
       this.link.publish(
         telemetryTopic(DORM_PRODUCT, this.scene.deviceId),
         JSON.stringify({ ts: now, values }),
@@ -224,7 +228,11 @@ export class DormPowerSimulator {
       input: command.input,
     };
     const mode =
-      request.command === SHED_LOAD || request.command === INVENTORY_COMMAND ? this.mode : "normal";
+      request.command === SHED_LOAD ||
+      request.command === INVENTORY_COMMAND ||
+      request.command === SWITCH_COMMAND
+        ? this.mode
+        : "normal";
     this.pending.set(
       commandId,
       setTimeout(() => {
@@ -248,6 +256,21 @@ export class DormPowerSimulator {
       };
     }
     if (this.bank) {
+      if (command.command === SWITCH_COMMAND) {
+        const errorCode = this.bank.switchPower(command.input, command.commandId);
+        return errorCode
+          ? {
+              commandId: command.commandId,
+              ok: false,
+              errorCode,
+              errorMessage: "Power switch rejected",
+            }
+          : {
+              commandId: command.commandId,
+              ok: true,
+              response: { key: command.input?.key, power: command.input?.power },
+            };
+      }
       const ok =
         command.command === INVENTORY_COMMAND &&
         this.bank.apply(

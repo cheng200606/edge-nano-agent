@@ -56,7 +56,7 @@ const eventFields = {
 } as const;
 
 export const dormSpec = {
-  name: "多场景用电安全与限电自治",
+  name: "用电监测与控制节点",
   properties: {
     sampleSeq: { type: "int" },
     totalPowerW: { type: "int", description: "Total active power (W)" },
@@ -142,7 +142,13 @@ export interface DormCommand {
   commandId: string;
   command: string;
   deadlineAt: number;
-  input?: { episodeId?: unknown; planKey?: unknown };
+  input?: {
+    episodeId?: unknown;
+    planKey?: unknown;
+    key?: unknown;
+    instanceId?: unknown;
+    power?: unknown;
+  };
 }
 
 type EventName =

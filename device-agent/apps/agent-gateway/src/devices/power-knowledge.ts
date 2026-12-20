@@ -96,7 +96,7 @@ const rules = {
     id: "rule.minimum-impact",
     category: "rule",
     description:
-      "Among feasible sets, minimize higher-priority outages, then outage count, then released power.",
+      "Among feasible sets, minimize higher-priority outages, then outage count, honor preferred cuts, then minimize released watts and adjustments.",
   },
   feasibility: {
     id: "constraint.recovery-budget",
@@ -207,67 +207,79 @@ export function inferPower(
   const required = total >= limit ? total - budget : 0;
   const candidateWatts = candidates.reduce((sum, item) => sum + item.watts, 0);
 
-  // 降档优先：保持设备在线，只把功率压到各自下限；降档仍不足以回到预算时才切除。
-  // 仅在策略显式 allowDowngrade 时启用，默认路径保持原有「二态切除」行为不变。
-  const allowDowngrade = strategy?.allowDowngrade === true;
-  const tunables = allowDowngrade
-    ? candidates.filter(
-        ({ model, watts }) => model.minWatts !== undefined && watts > model.minWatts,
-      )
-    : [];
-  let downgrade: { items: Array<{ key: string; toWatts: number }>; released: number } | undefined;
-  // 同样受 12 接口上限约束：最多 4095 个非空组合。
-  if (required > 0 && tunables.length) {
-    for (let mask = 1; mask < 2 ** tunables.length; mask++) {
-      const picked = tunables.filter((_, index) => mask & (1 << index));
-      const released = picked.reduce(
-        (sum, item) => sum + (item.watts - (item.model.minWatts ?? item.watts)),
-        0,
-      );
-      if (released < required) continue;
-      if (
-        !downgrade ||
-        released < downgrade.released ||
-        (released === downgrade.released && picked.length < downgrade.items.length)
-      ) {
-        downgrade = {
-          items: picked.map((item) => ({
-            key: item.key,
-            toWatts: item.model.minWatts ?? item.watts,
-          })),
-          released,
-        };
+  // Explore mutually exclusive actions per socket. Stop as soon as a branch
+  // meets the budget: every further action would only increase disruption.
+  const targets: string[] = [];
+  const downgrades: { key: string; toWatts: number }[] = [];
+  type Choice = {
+    important: number;
+    preferredCount: number;
+    released: number;
+    targets: string[];
+    downs: typeof downgrades;
+  };
+  let solution: Choice | undefined;
+  function search(
+    index: number,
+    remaining: number,
+    released: number,
+    important: number,
+    preferredCount: number,
+  ) {
+    const best = solution;
+    if (
+      released + remaining < required ||
+      (best &&
+        (important > best.important ||
+          (important === best.important && targets.length > best.targets.length)))
+    )
+      return;
+    if (released >= required) {
+      if (best && important === best.important && targets.length === best.targets.length) {
+        if (preferredCount < best.preferredCount) return;
+        if (
+          preferredCount === best.preferredCount &&
+          (released > best.released ||
+            (released === best.released && downgrades.length >= best.downs.length))
+        )
+          return;
       }
+      solution = {
+        important,
+        preferredCount,
+        released,
+        targets: [...targets].reverse(),
+        downs: [...downgrades].reverse(),
+      };
+      return;
     }
-  }
-
-  let solution:
-    | { targets: PowerLoad[]; important: number; preferredCount: number; released: number }
-    | undefined;
-  // A bank has at most 12 sockets, which bounds this search to 4095 nonempty subsets.
-  if (required > 0 && !downgrade && candidateWatts >= required) {
-    for (let mask = 1; mask < 2 ** candidates.length; mask++) {
-      const targets = candidates.filter((_, index) => mask & (1 << index));
-      const released = targets.reduce((sum, item) => sum + item.watts, 0);
-      if (released < required) continue;
-      const important = targets.filter(({ model }) => model.priority < 3).length;
-      const preferredCount = targets.filter(({ model }) => preferred.has(model.id)).length;
-      if (
-        !solution ||
-        important < solution.important ||
-        (important === solution.important &&
-          (targets.length < solution.targets.length ||
-            (targets.length === solution.targets.length &&
-              (preferredCount > solution.preferredCount ||
-                (preferredCount === solution.preferredCount && released < solution.released)))))
-      ) {
-        solution = { targets, important, preferredCount, released };
-      }
+    const item = candidates[candidates.length - 1 - index];
+    if (!item) return;
+    const { key, watts, model } = item;
+    const rest = remaining - watts;
+    search(index + 1, rest, released, important, preferredCount);
+    if (strategy?.allowDowngrade && model.minWatts !== undefined && model.minWatts < watts) {
+      downgrades.push({ key, toWatts: model.minWatts });
+      search(index + 1, rest, released + watts - model.minWatts, important, preferredCount);
+      downgrades.pop();
     }
+    targets.push(key);
+    search(
+      index + 1,
+      rest,
+      released + watts,
+      important + Number(model.priority < 3),
+      preferredCount + Number(preferred.has(model.id)),
+    );
+    targets.pop();
   }
-  const released = downgrade?.released ?? solution?.released ?? 0;
-  const targets = solution?.targets.map(({ key }) => key) ?? [];
-  const downgrades = downgrade?.items ?? [];
+  if (required > 0 && candidates.length <= MAX_POWER_SOCKETS) search(0, candidateWatts, 0, 0, 0);
+  const released = solution?.released ?? 0;
+  if (solution) {
+    targets.push(...solution.targets);
+    downgrades.push(...solution.downs);
+  }
+  const downgrade = downgrades.length > 0 && targets.length === 0;
   const outcome =
     total < limit
       ? total < warning
@@ -317,7 +329,7 @@ export function inferPower(
       reason:
         outcome === "manual"
           ? "INSUFFICIENT_ELIGIBLE_POWER"
-          : outcome === "shed"
+          : solution
             ? "MINIMUM_IMPACT_COMBINATION"
             : "BELOW_SHED_LIMIT",
       candidateWatts,

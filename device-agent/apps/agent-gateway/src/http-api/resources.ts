@@ -9,6 +9,10 @@ import { type AgentToolsDeps, createAgentTools } from "../agent/tools";
 import { byMethod, prefixHttpRoutes } from "../http/routing";
 import { toolkitBundle } from "../sdk-toolkit/bundle";
 
+import type { ApiDeps } from "./api-context";
+import { ApiError } from "./errors";
+import { simulationGuards } from "./products-api";
+
 const obj = z.record(z.string(), z.unknown());
 const identifier = z.string().regex(/^[A-Za-z0-9_-]+$/);
 const productFields = z
@@ -37,7 +41,8 @@ function checkedSpec(spec: unknown) {
   return validated.data;
 }
 
-export function createResourceHandler(deps: AgentToolsDeps) {
+export function createResourceHandler(deps: AgentToolsDeps & Pick<ApiDeps, "powerCatalog">) {
+  const { checkSimulation, guardConnected } = simulationGuards(deps);
   const service = deps.service;
   const product = (id: string) => {
     const row = service.getProduct(id);
@@ -108,6 +113,7 @@ export function createResourceHandler(deps: AgentToolsDeps) {
         const p = productFields.extend({ id: identifier }).parse(await body(req));
         if (service.getProduct(p.id))
           throw new ToolError("PRODUCT_EXISTS", "Product already exists.", 409);
+        checkSimulation(p.id, p.name, p.metadata);
         return Response.json(
           service.upsertProduct({
             ...p,
@@ -124,6 +130,13 @@ export function createResourceHandler(deps: AgentToolsDeps) {
       PATCH: async (req, { productId }) => {
         const changes = productFields.partial().parse(await body(req));
         const current = product(productId);
+        if (changes.metadata !== undefined) guardConnected(productId, current.metadata);
+        checkSimulation(
+          productId,
+          changes.name ?? current.name,
+          changes.metadata ?? current.metadata,
+          true,
+        );
         return Response.json(
           service.upsertProduct({
             id: productId,
@@ -134,7 +147,7 @@ export function createResourceHandler(deps: AgentToolsDeps) {
         );
       },
       DELETE: (_, { productId }) => {
-        product(productId);
+        guardConnected(productId, product(productId).metadata);
         return Response.json(service.deleteProduct(productId));
       },
     }),
@@ -201,7 +214,7 @@ export function createResourceHandler(deps: AgentToolsDeps) {
     try {
       return await routes(req);
     } catch (e) {
-      if (e instanceof ToolError)
+      if (e instanceof ToolError || e instanceof ApiError)
         return Response.json({ code: e.code, message: e.message }, { status: e.status });
       if (e instanceof DeviceServiceError)
         return Response.json(

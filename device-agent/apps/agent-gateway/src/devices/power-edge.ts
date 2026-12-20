@@ -112,10 +112,11 @@ export function evaluatePowerEvent(
   event: DeviceEventData,
   catalog: PowerCatalog = POWER_KNOWLEDGE,
   strategy?: SavedStrategy,
+  scenes = POWER_SCENES,
 ): DeviceEventData {
   if (
     productId !== DORM_PRODUCT ||
-    !POWER_SCENES.some((scene) => scene.deviceId === deviceId) ||
+    !scenes.some((scene) => scene.deviceId === deviceId) ||
     (event.eventName !== "appliance_overload" && event.eventName !== "protected_overload")
   )
     return event;
